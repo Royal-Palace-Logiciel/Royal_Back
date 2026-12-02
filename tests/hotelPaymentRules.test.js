@@ -156,11 +156,12 @@ test('deux confirmations concurrentes de la même opération ne créent qu’un 
         return [{ insertId: state.transactions.length }, []];
       }
       if (normalized.startsWith('UPDATE reservations')) {
-        const [covered, collected, free, credit, remaining, id] = params;
+        const [covered, collected, free, credit, id] = params;
         state.reservation.montant_paye += covered;
         state.reservation.montant_encaisse += collected;
         state.reservation.montant_gratuit += free;
         state.reservation.montant_credit = credit;
+        const remaining = state.reservation.montant_total - state.reservation.montant_paye;
         if (remaining <= 0 && ['CHECKED_IN', 'EN_COURS'].includes(state.reservation.statut)) state.reservation.statut = 'TERMINEE';
         assert.equal(id, state.reservation.id);
         return [{ affectedRows: 1 }, []];
