@@ -788,6 +788,8 @@ CREATE TABLE `reservations` (
   `room_id` bigint(20) UNSIGNED DEFAULT NULL,
   `date_arrivee` date DEFAULT NULL,
   `date_depart` date DEFAULT NULL,
+  `formule_repas` varchar(32) NOT NULL DEFAULT 'SANS_PENSION',
+  `lit_bebe` tinyint(1) NOT NULL DEFAULT 0,
   `montant_total` bigint(20) DEFAULT NULL,
   `moyen_paiement` varchar(30) DEFAULT NULL,
   `montant_paye` decimal(15,2) NOT NULL DEFAULT 0,

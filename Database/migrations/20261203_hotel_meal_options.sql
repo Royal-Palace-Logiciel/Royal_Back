@@ -1,0 +1,3 @@
+ALTER TABLE reservations
+  ADD COLUMN formule_repas VARCHAR(32) NOT NULL DEFAULT 'SANS_PENSION' AFTER pdj_inclus,
+  ADD COLUMN lit_bebe TINYINT(1) NOT NULL DEFAULT 0 AFTER formule_repas;

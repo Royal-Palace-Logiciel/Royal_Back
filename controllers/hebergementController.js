@@ -357,6 +357,14 @@ reservationsCrud.update = async function(req, res) {
     body.services_extras = extras.json;
     body.services_extras_total = extras.total;
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'formule_repas')) {
+    const mealPlan = String(body.formule_repas || '').toUpperCase();
+    if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+      throw ApiError.badRequest('formule_repas invalide');
+    }
+    body.formule_repas = mealPlan;
+    body.pdj_inclus = mealPlan !== 'SANS_PENSION';
+  }
   const row = await heb.Reservations.update(id, body, modifiedBy);
   return ok(res, row);
 };
@@ -436,7 +444,7 @@ async function availableRoomsHandler(req, res) {
 }
 
 async function createReservationHandler(req, res) {
-  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
+  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, lit_bebe = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
   if (!client_id || !room_id || !date_arrivee || !date_depart) {
     throw ApiError.badRequest('client_id, room_id, date_arrivee, date_depart sont requis');
   }
@@ -452,6 +460,10 @@ async function createReservationHandler(req, res) {
   if (!room || nights <= 0) throw ApiError.badRequest('Dates ou chambre invalides');
   if (!['SOCIETE', 'TOUR_OPERATEUR', 'PUBLIC'].includes(tarif_category)) {
     throw ApiError.badRequest('tarif_category invalide');
+  }
+  const mealPlan = String(formule_repas || (pdj_inclus ? 'PETIT_DEJEUNER' : 'SANS_PENSION')).toUpperCase();
+  if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+    throw ApiError.badRequest('formule_repas invalide');
   }
   if (!['TELEPHONE', 'DESK', 'MAIL'].includes(String(origine_reservation).toUpperCase())) {
     throw ApiError.badRequest('origine_reservation invalide');
@@ -497,6 +509,8 @@ async function createReservationHandler(req, res) {
     dateArrivee: date_arrivee,
     dateDepart: date_depart,
     pdjInclus: Boolean(pdj_inclus),
+    formuleRepas: mealPlan,
+    litBebe: Boolean(lit_bebe),
     montantTotal: gross - discountAmount + extras.total,
     servicesExtras: extras.json,
     servicesExtrasTotal: extras.total,
