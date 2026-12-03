@@ -426,7 +426,7 @@ async function updateRoomTypeHandler(req, res) {
 async function availabilityHandler(req, res) {
   const { room_id, date_arrivee, date_depart } = req.query;
   if (!room_id || !date_arrivee || !date_depart) throw ApiError.badRequest('room_id, date_arrivee, date_depart sont requis');
-  const disponible = await heb.isRoomAvailable(room_id, date_arrivee, date_depart);
+  const disponible = await heb.isRoomAvailable(room_id, date_arrivee, date_depart, req.query.exclude_reservation_id || null);
   return ok(res, { available: disponible, room_id: Number(room_id) });
 }
 

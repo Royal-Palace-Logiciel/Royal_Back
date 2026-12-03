@@ -216,6 +216,24 @@ Reservations.create = async function (data) {
   return findReservationWithDetails(row.id);
 };
 Reservations.update = async function (id, data, modifiedBy = null) {
+  const movesRoom = Object.prototype.hasOwnProperty.call(data || {}, 'room_id');
+  let previousReservation = null;
+  if (movesRoom) {
+    const [[current]] = await pool.query('SELECT room_id, date_arrivee, date_depart, statut FROM reservations WHERE id = ? LIMIT 1', [id]);
+    if (!current) throw ApiError.notFound('Réservation introuvable');
+    previousReservation = current;
+    const roomId = Number(data.room_id);
+    const dateArrivee = data.date_arrivee || current.date_arrivee;
+    const dateDepart = data.date_depart || current.date_depart;
+    const targetRoom = roomId ? await Rooms.findById(roomId) : null;
+    if (!targetRoom) throw ApiError.badRequest('Chambre introuvable');
+    if (roomId !== Number(current.room_id) && ['MAINTENANCE', 'HORS_SERVICE'].includes(String(targetRoom.statut || '').toUpperCase())) {
+      throw ApiError.conflict('Cette chambre est indisponible pour cause de maintenance ou hors service');
+    }
+    if (roomId !== Number(current.room_id) && !(await isRoomAvailable(roomId, dateArrivee, dateDepart, id))) {
+      throw ApiError.conflict('Chambre non disponible sur cette période');
+    }
+  }
   const changesAmount = Object.prototype.hasOwnProperty.call(data || {}, 'montant_total');
   const willComplete = String(data?.statut || '').toUpperCase() === 'TERMINEE';
   if (willComplete || changesAmount) {
@@ -238,6 +256,17 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   }
   
   await reservationsCrudUpdate.call(this, id, updateData);
+  if (previousReservation && Number(data.room_id) !== Number(previousReservation.room_id)) {
+    const status = String(data.statut || previousReservation.statut || '').toUpperCase();
+    await pool.query('UPDATE hotel_occupants SET room_id = ? WHERE reservation_id = ? AND room_id = ?', [data.room_id, id, previousReservation.room_id]).catch(() => {});
+    if (['EN_COURS', 'CHECKED_IN'].includes(status)) {
+      await pool.query('UPDATE rooms SET statut = "LIBRE" WHERE id = ? AND statut = "OCCUPEE"', [previousReservation.room_id]);
+      await pool.query('UPDATE rooms SET statut = "OCCUPEE" WHERE id = ?', [data.room_id]);
+    } else {
+      await pool.query('UPDATE rooms SET statut = "LIBRE" WHERE id = ? AND statut = "RESERVEE"', [previousReservation.room_id]);
+      await pool.query('UPDATE rooms SET statut = "RESERVEE" WHERE id = ? AND statut = "LIBRE"', [data.room_id]);
+    }
+  }
   if (changesAmount) await ensureEditableProformaInvoice(id, { syncTotal: true });
   return findReservationWithDetails(id);
 };
