@@ -784,10 +784,16 @@ CREATE TABLE `recipe_items` (
 
 CREATE TABLE `reservations` (
   `id` bigint(20) UNSIGNED NOT NULL,
+  `reservation_group_id` varchar(36) DEFAULT NULL,
   `client_id` bigint(20) UNSIGNED DEFAULT NULL,
   `room_id` bigint(20) UNSIGNED DEFAULT NULL,
   `date_arrivee` date DEFAULT NULL,
   `date_depart` date DEFAULT NULL,
+  `pdj_inclus` tinyint(1) NOT NULL DEFAULT 0,
+  `formule_repas` varchar(32) NOT NULL DEFAULT 'SANS_PENSION',
+  `pdj_article_nom` varchar(150) DEFAULT NULL,
+  `pdj_tarif` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+  `lit_bebe` tinyint(1) NOT NULL DEFAULT 0,
   `montant_total` bigint(20) DEFAULT NULL,
   `moyen_paiement` varchar(30) DEFAULT NULL,
   `montant_paye` decimal(15,2) NOT NULL DEFAULT 0,
@@ -1507,6 +1513,7 @@ ALTER TABLE `recipe_items`
 --
 ALTER TABLE `reservations`
   ADD PRIMARY KEY (`id`),
+  ADD KEY `idx_reservations_group_id` (`reservation_group_id`),
   ADD KEY `client_id` (`client_id`),
   ADD KEY `room_id` (`room_id`);
 
