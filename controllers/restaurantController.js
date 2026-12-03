@@ -27,6 +27,26 @@ async function getRestaurantReportHandler(req, res) {
   return ok(res, await getRestaurantReport(req.params.date));
 }
 
+async function getHotelBreakfastReportHandler(req, res) {
+  const date = String(req.query.date || '').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw ApiError.badRequest('date invalide');
+  const [items] = await pool.query(
+    `SELECT COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental') AS article,
+            COUNT(*) AS quantite, SUM(r.pdj_tarif) AS montant
+       FROM reservations r
+      WHERE r.formule_repas <> 'SANS_PENSION'
+        AND r.date_arrivee <= ? AND r.date_depart > ?
+        AND r.statut NOT IN ('ANNULEE', 'NO_SHOW')
+      GROUP BY COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental')
+      ORDER BY article`,
+    [date, date]
+  );
+  return ok(res, {
+    items: items.map((item) => ({ article: item.article, quantite: Number(item.quantite || 0), montant: Number(item.montant || 0) })),
+    total: items.reduce((sum, item) => sum + Number(item.montant || 0), 0),
+  });
+}
+
 async function saveRestaurantReportHandler(req, res) {
   const { reportDate, personnel, manual, metrics } = req.body || {};
   return ok(res, await saveRestaurantReport({
@@ -965,6 +985,25 @@ async function historyTotalHandler(req, res) {
      ORDER BY p.date_paiement DESC, p.id DESC, oi.id`,
     [`${date_debut} 00:00:00`, date_fin]
   );
+  const [hotelBreakfastRows] = await pool.query(
+    `SELECT r.id AS reservation_id, r.pdj_article_nom AS article,
+            r.pdj_tarif AS prix_unitaire, rm.numero AS chambre,
+            GREATEST(r.date_arrivee, ?) AS date_debut_service,
+            LEAST(r.date_depart, DATE_ADD(?, INTERVAL 1 DAY)) AS date_fin_service,
+            GREATEST(0, DATEDIFF(
+              LEAST(r.date_depart, DATE_ADD(?, INTERVAL 1 DAY)),
+              GREATEST(r.date_arrivee, ?)
+            )) AS quantite
+       FROM reservations r
+       LEFT JOIN rooms rm ON rm.id = r.room_id
+      WHERE r.formule_repas <> 'SANS_PENSION'
+        AND r.pdj_tarif > 0
+        AND r.date_arrivee < DATE_ADD(?, INTERVAL 1 DAY)
+        AND r.date_depart > ?
+        AND r.statut NOT IN ('ANNULEE', 'NO_SHOW')
+      ORDER BY date_debut_service, r.id`,
+    [date_debut, date_fin, date_fin, date_debut, date_fin, date_debut]
+  );
   const paymentById = new Map();
   for (const row of paymentRows) {
     let payment = paymentById.get(row.payment_id);
@@ -991,10 +1030,40 @@ async function historyTotalHandler(req, res) {
     }
   }
 
+  const hotelBreakfastTotal = hotelBreakfastRows.reduce(
+    (sum, row) => sum + Number(row.prix_unitaire || 0) * Number(row.quantite || 0), 0
+  );
+  const hotelBreakfastOrders = hotelBreakfastRows
+    .filter((row) => Number(row.quantite || 0) > 0)
+    .map((row) => ({
+      payment_id: `HEBERGEMENT-${row.reservation_id}`,
+      order_id: null,
+      reservation_id: Number(row.reservation_id),
+      origine: 'HEBERGEMENT',
+      date_paiement: row.date_debut_service,
+      montant: Number(row.prix_unitaire || 0) * Number(row.quantite || 0),
+      moyen_paiement: null,
+      table_numero: null,
+      chambre: row.chambre,
+      date_fin_service: row.date_fin_service,
+      items: [{
+        id: `HEBERGEMENT-${row.reservation_id}`,
+        quantite: Number(row.quantite || 0),
+        prix_unitaire: Number(row.prix_unitaire || 0),
+        product_nom: row.article || 'Petit-déjeuner continental',
+        category_nom: 'Hôtel / Hébergement',
+      }],
+    }));
+  const restaurantCollected = Number(history.total_collected || 0);
+  const historyEntries = [...Array.from(paymentById.values()), ...hotelBreakfastOrders]
+    .sort((left, right) => new Date(right.date_paiement).getTime() - new Date(left.date_paiement).getTime());
+
   return ok(res, {
-    total_payments: Number(history.total_payments || 0),
-    total_collected: Number(history.total_collected || 0),
-    paid_orders: Array.from(paymentById.values()),
+    total_payments: Number(history.total_payments || 0) + hotelBreakfastOrders.length,
+    restaurant_collected: restaurantCollected,
+    hotel_breakfast_total: hotelBreakfastTotal,
+    total_collected: restaurantCollected + hotelBreakfastTotal,
+    paid_orders: historyEntries,
   });
 }
 
@@ -1038,7 +1107,7 @@ const listRestaurantPurchasesHandler = getRestaurantPurchasesHandler;
 const restaurantPurchaseDetailHandler = getRestaurantPurchaseByIdHandler;
 
 module.exports = {
-  getRestaurantReportHandler, saveRestaurantReportHandler,
+  getRestaurantReportHandler, getHotelBreakfastReportHandler, saveRestaurantReportHandler,
   getProductHistoryHandler,
   tablesCrud, ordersCrud, orderItemsCrud, cashiersCrud, sessionsCrud, productsCrud,
   createOrderHandler, updateOrderHandler, orderDetailHandler, orderInvoiceHandler, ordersInProgressHandler,

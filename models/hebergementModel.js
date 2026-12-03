@@ -57,7 +57,7 @@ const RoomStatusHistory = createCrudModel({
 
 const Reservations = createCrudModel({
   table: 'reservations', pk: 'id',
-  fields: ['client_id', 'room_id', 'date_arrivee', 'date_depart', 'pdj_inclus', 'formule_repas', 'lit_bebe', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
+  fields: ['client_id', 'room_id', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
   sortable: ['id', 'date_arrivee', 'date_depart', 'statut', 'created_at', 'updated_at'],
 });
 
@@ -217,20 +217,24 @@ Reservations.create = async function (data) {
 };
 Reservations.update = async function (id, data, modifiedBy = null) {
   const movesRoom = Object.prototype.hasOwnProperty.call(data || {}, 'room_id');
+  const changesDates = Object.prototype.hasOwnProperty.call(data || {}, 'date_arrivee')
+    || Object.prototype.hasOwnProperty.call(data || {}, 'date_depart');
+  const changesSchedule = movesRoom || changesDates;
   let previousReservation = null;
-  if (movesRoom) {
+  if (changesSchedule) {
     const [[current]] = await pool.query('SELECT room_id, date_arrivee, date_depart, statut FROM reservations WHERE id = ? LIMIT 1', [id]);
     if (!current) throw ApiError.notFound('Réservation introuvable');
     previousReservation = current;
-    const roomId = Number(data.room_id);
+    const roomId = movesRoom ? Number(data.room_id) : Number(current.room_id);
     const dateArrivee = data.date_arrivee || current.date_arrivee;
     const dateDepart = data.date_depart || current.date_depart;
+    if (new Date(dateDepart) <= new Date(dateArrivee)) throw ApiError.badRequest('La date de départ doit être après la date d’arrivée');
     const targetRoom = roomId ? await Rooms.findById(roomId) : null;
     if (!targetRoom) throw ApiError.badRequest('Chambre introuvable');
     if (roomId !== Number(current.room_id) && ['MAINTENANCE', 'HORS_SERVICE'].includes(String(targetRoom.statut || '').toUpperCase())) {
       throw ApiError.conflict('Cette chambre est indisponible pour cause de maintenance ou hors service');
     }
-    if (roomId !== Number(current.room_id) && !(await isRoomAvailable(roomId, dateArrivee, dateDepart, id))) {
+    if ((roomId !== Number(current.room_id) || changesDates) && !(await isRoomAvailable(roomId, dateArrivee, dateDepart, id))) {
       throw ApiError.conflict('Chambre non disponible sur cette période');
     }
   }
@@ -256,9 +260,9 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   }
   
   await reservationsCrudUpdate.call(this, id, updateData);
-  if (previousReservation && Number(data.room_id) !== Number(previousReservation.room_id)) {
+  if (movesRoom && previousReservation && Number(data.room_id) !== Number(previousReservation.room_id)) {
     const status = String(data.statut || previousReservation.statut || '').toUpperCase();
-    await pool.query('UPDATE hotel_occupants SET room_id = ? WHERE reservation_id = ? AND room_id = ?', [data.room_id, id, previousReservation.room_id]).catch(() => {});
+    await pool.query('UPDATE hotel_occupants SET room_id = ? WHERE reservation_id = ?', [data.room_id, id]);
     if (['EN_COURS', 'CHECKED_IN'].includes(status)) {
       await pool.query('UPDATE rooms SET statut = "LIBRE" WHERE id = ? AND statut = "OCCUPEE"', [previousReservation.room_id]);
       await pool.query('UPDATE rooms SET statut = "OCCUPEE" WHERE id = ?', [data.room_id]);
@@ -505,7 +509,7 @@ async function isRoomAvailable(roomId, dateArrivee, dateDepart, excludeReservati
 }
 
 // Crée une réservation + ses accompagnants dans une transaction
-async function createReservationWithGuests({ clientId, roomId, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', litBebe = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
+async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
   return withTransaction(async (conn) => {
     // Utilise le statut envoyé par le contrôleur ou 'EN_COURS' par défaut
     const statusValue = statut || 'EN_COURS';
@@ -518,13 +522,13 @@ async function createReservationWithGuests({ clientId, roomId, dateArrivee, date
 
     let query, params;
     if (hasCreatedBy) {
-      query = `INSERT INTO reservations (client_id, room_id, date_arrivee, date_depart, pdj_inclus, formule_repas, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
-      params = [clientId, roomId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
     } else {
-      query = `INSERT INTO reservations (client_id, room_id, date_arrivee, date_depart, pdj_inclus, formule_repas, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-      params = [clientId, roomId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
     }
 
     const [result] = await conn.query(query, params);

@@ -365,6 +365,12 @@ reservationsCrud.update = async function(req, res) {
     body.formule_repas = mealPlan;
     body.pdj_inclus = mealPlan !== 'SANS_PENSION';
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'pdj_tarif')) {
+    body.pdj_tarif = Math.max(0, Number(body.pdj_tarif) || 0);
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'pdj_article_nom')) {
+    body.pdj_article_nom = String(body.pdj_article_nom || '').trim().slice(0, 150) || null;
+  }
   const row = await heb.Reservations.update(id, body, modifiedBy);
   return ok(res, row);
 };
@@ -444,7 +450,7 @@ async function availableRoomsHandler(req, res) {
 }
 
 async function createReservationHandler(req, res) {
-  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, lit_bebe = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
+  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
   if (!client_id || !room_id || !date_arrivee || !date_depart) {
     throw ApiError.badRequest('client_id, room_id, date_arrivee, date_depart sont requis');
   }
@@ -465,6 +471,7 @@ async function createReservationHandler(req, res) {
   if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
     throw ApiError.badRequest('formule_repas invalide');
   }
+  const breakfastRate = mealPlan === 'SANS_PENSION' ? 0 : Math.max(0, Number(pdj_tarif) || 0);
   if (!['TELEPHONE', 'DESK', 'MAIL'].includes(String(origine_reservation).toUpperCase())) {
     throw ApiError.badRequest('origine_reservation invalide');
   }
@@ -506,10 +513,13 @@ async function createReservationHandler(req, res) {
   const reservation = await heb.createReservationWithGuests({
     clientId: client_id,
     roomId: room_id,
+    reservationGroupId: req.body.reservation_group_id || null,
     dateArrivee: date_arrivee,
     dateDepart: date_depart,
     pdjInclus: Boolean(pdj_inclus),
     formuleRepas: mealPlan,
+    pdjArticleNom: mealPlan === 'SANS_PENSION' ? null : String(pdj_article_nom || 'Petit-déjeuner continental').trim().slice(0, 150),
+    pdjTarif: breakfastRate,
     litBebe: Boolean(lit_bebe),
     montantTotal: gross - discountAmount + extras.total,
     servicesExtras: extras.json,
