@@ -69,7 +69,6 @@ router.post('/minibar/restock', ctrl.restockMinibarHandler);                    
 // Les routes /whatsapp/* passent avant /:date, sinon « whatsapp » serait pris pour une date.
 router.get('/daily-reports/whatsapp/status', ctrl.hotelReportWhatsappStatusHandler);          // GET  .../whatsapp/status?date=
 router.get('/daily-reports/whatsapp/history', ctrl.hotelReportWhatsappHistoryHandler);        // GET  .../whatsapp/history?date=&limit=
-router.post('/daily-reports/whatsapp/send', ctrl.sendHotelReportWhatsappHandler);             // POST .../whatsapp/send { date? }
 router.get('/daily-reports/whatsapp/session', ctrl.hotelReportWhatsappSessionHandler);        // GET  .../whatsapp/session  (état + QR)
 router.post('/daily-reports/whatsapp/session', ctrl.connectHotelReportWhatsappSessionHandler); // POST .../whatsapp/session  (démarrer / régénérer le QR)
 router.delete('/daily-reports/whatsapp/session', ctrl.disconnectHotelReportWhatsappSessionHandler); // DELETE .../whatsapp/session?logout=true (admin)

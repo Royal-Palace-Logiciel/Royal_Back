@@ -1105,13 +1105,6 @@ async function deleteHotelReportWhatsappRecipientHandler(req, res) {
   return ok(res, await whatsappModel.removeRecipient(req.params.id));
 }
 
-async function sendHotelReportWhatsappHandler(req, res) {
-  const reportDate = req.body?.date || dispatcher.getCurrentNightDate();
-  const result = await dispatcher.dispatch(reportDate, { force: true, declencheur: 'MANUEL' });
-  if (!result.envoye) throw ApiError.badRequest(result.raison);
-  return ok(res, result);
-}
-
 module.exports = {
   roomTypesCrud, roomsCrud, equipmentsCrud, roomEquipmentsCrud, roomMaintenanceCrud, maintenanceWorkersCrud,
   roomMinibarCrud, roomStatusHistoryCrud, reservationsCrud, cancelReservationHandler, reservationGuestsCrud,
@@ -1128,7 +1121,7 @@ module.exports = {
   getHotelHistoryHandler, getUsersHandler,
   getHotelDailyReportHandler, listHotelDailyReportsHandler, saveHotelDailyReportHandler, deleteHotelDailyReportHandler,
   hotelReportWhatsappStatusHandler, hotelReportWhatsappHistoryHandler, addHotelReportWhatsappRecipientHandler,
-  updateHotelReportWhatsappRecipientHandler, deleteHotelReportWhatsappRecipientHandler, sendHotelReportWhatsappHandler,
+  updateHotelReportWhatsappRecipientHandler, deleteHotelReportWhatsappRecipientHandler,
   hotelReportWhatsappSessionHandler, connectHotelReportWhatsappSessionHandler,
   disconnectHotelReportWhatsappSessionHandler, hotelReportWhatsappGroupsHandler,
 };
