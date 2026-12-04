@@ -515,6 +515,12 @@ async function productMovementHistoryHandler(req, res, next) {
     if (start_date && end_date) {
       sql += ' AND DATE(m.created_at) BETWEEN ? AND ?';
       params.push(start_date, end_date);
+    } else if (start_date) {
+      sql += ' AND DATE(m.created_at) >= ?';
+      params.push(start_date);
+    } else if (end_date) {
+      sql += ' AND DATE(m.created_at) <= ?';
+      params.push(end_date);
     } else if (date) {
       sql += ' AND DATE(m.created_at) = ?';
       params.push(date);
