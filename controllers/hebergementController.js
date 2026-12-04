@@ -374,6 +374,25 @@ reservationsCrud.update = async function(req, res) {
   const row = await heb.Reservations.update(id, body, modifiedBy);
   return ok(res, row);
 };
+
+async function cancelReservationHandler(req, res) {
+  const role = String(req.user?.role || '').toLowerCase();
+  if (!['admin', 'manager', 'receptioniste'].includes(role)) {
+    throw ApiError.forbidden('Seule la direction ou la réception peut annuler une réservation.');
+  }
+  const reservation = await heb.Reservations.findById(req.params.id);
+  if (!reservation) throw ApiError.notFound('Réservation introuvable.');
+  if (['CHECKED_IN', 'EN_COURS', 'TERMINEE'].includes(String(reservation.statut).toUpperCase())) {
+    throw ApiError.conflict('Une réservation déjà en séjour ou terminée ne peut pas être annulée.');
+  }
+  const updated = await heb.Reservations.update(
+    req.params.id,
+    { statut: 'ANNULEE' },
+    req.user?.id_admin || req.user?.id
+  );
+  return ok(res, updated);
+}
+
 const reservationGuestsCrud = createCrudController(heb.ReservationGuests, { filterable: ['reservation_id'] });
 const staysCrud = createCrudController(heb.Stays, { filterable: ['reservation_id'] });
 const housekeepingCrud = createCrudController(heb.HousekeepingTasks, { filterable: ['room_id', 'statut', 'assigned_user_id'] });
@@ -1086,16 +1105,9 @@ async function deleteHotelReportWhatsappRecipientHandler(req, res) {
   return ok(res, await whatsappModel.removeRecipient(req.params.id));
 }
 
-async function sendHotelReportWhatsappHandler(req, res) {
-  const reportDate = req.body?.date || dispatcher.getCurrentNightDate();
-  const result = await dispatcher.dispatch(reportDate, { force: true, declencheur: 'MANUEL' });
-  if (!result.envoye) throw ApiError.badRequest(result.raison);
-  return ok(res, result);
-}
-
 module.exports = {
   roomTypesCrud, roomsCrud, equipmentsCrud, roomEquipmentsCrud, roomMaintenanceCrud, maintenanceWorkersCrud,
-  roomMinibarCrud, roomStatusHistoryCrud, reservationsCrud, reservationGuestsCrud,
+  roomMinibarCrud, roomStatusHistoryCrud, reservationsCrud, cancelReservationHandler, reservationGuestsCrud,
   staysCrud, housekeepingCrud, lostAndFoundCrud, minibarConsumptionsCrud,
   availabilityHandler, availableRoomsHandler, updateRoomHandler, updateRoomTypeHandler, createReservationHandler, validateReservationDiscountHandler, reservationPaymentsHandler, createReservationPaymentHandler, createMaintenanceHandler, checkInHandler, checkOutHandler, hotelInvoiceHandler, updateHotelInvoiceHandler,
   updateMaintenanceStatusHandler, maintenanceStatsHandler, reservationStatsHandler,
@@ -1109,7 +1121,7 @@ module.exports = {
   getHotelHistoryHandler, getUsersHandler,
   getHotelDailyReportHandler, listHotelDailyReportsHandler, saveHotelDailyReportHandler, deleteHotelDailyReportHandler,
   hotelReportWhatsappStatusHandler, hotelReportWhatsappHistoryHandler, addHotelReportWhatsappRecipientHandler,
-  updateHotelReportWhatsappRecipientHandler, deleteHotelReportWhatsappRecipientHandler, sendHotelReportWhatsappHandler,
+  updateHotelReportWhatsappRecipientHandler, deleteHotelReportWhatsappRecipientHandler,
   hotelReportWhatsappSessionHandler, connectHotelReportWhatsappSessionHandler,
   disconnectHotelReportWhatsappSessionHandler, hotelReportWhatsappGroupsHandler,
 };

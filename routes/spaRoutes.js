@@ -4,7 +4,7 @@ const ctrl = require('../controllers/spaController');
 const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
-const spaRoles = requireRole('admin', 'manager', 'caisse', 'caissier');
+const spaRoles = requireRole('admin', 'manager', 'caisse', 'caissier', 'receptioniste');
 const adminOnly = requireRole('admin');
 const managers = requireRole('admin', 'manager');
 

@@ -220,8 +220,9 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   const changesDates = Object.prototype.hasOwnProperty.call(data || {}, 'date_arrivee')
     || Object.prototype.hasOwnProperty.call(data || {}, 'date_depart');
   const changesSchedule = movesRoom || changesDates;
+  const changesToCancelled = String(data?.statut || '').toUpperCase() === 'ANNULEE';
   let previousReservation = null;
-  if (changesSchedule) {
+  if (changesSchedule || changesToCancelled) {
     const [[current]] = await pool.query('SELECT room_id, date_arrivee, date_depart, statut FROM reservations WHERE id = ? LIMIT 1', [id]);
     if (!current) throw ApiError.notFound('Réservation introuvable');
     previousReservation = current;
@@ -260,6 +261,9 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   }
   
   await reservationsCrudUpdate.call(this, id, updateData);
+  if (changesToCancelled && previousReservation) {
+    await pool.query('UPDATE rooms SET statut = "LIBRE" WHERE id = ? AND statut = "RESERVEE"', [previousReservation.room_id]);
+  }
   if (movesRoom && previousReservation && Number(data.room_id) !== Number(previousReservation.room_id)) {
     const status = String(data.statut || previousReservation.statut || '').toUpperCase();
     await pool.query('UPDATE hotel_occupants SET room_id = ? WHERE reservation_id = ?', [data.room_id, id]);
