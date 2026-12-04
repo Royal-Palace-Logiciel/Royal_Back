@@ -56,6 +56,15 @@ async function ensureRestaurantSchema() {
       if (!orderItemColumns.some((column) => column.Field === 'cuisson')) {
         await pool.query('ALTER TABLE order_items ADD COLUMN cuisson VARCHAR(50) NULL AFTER prix_unitaire');
       }
+
+      const [recipeItemColumns] = await pool.query('SHOW COLUMNS FROM recipe_items');
+      if (!recipeItemColumns.some((column) => column.Field === 'unite')) {
+        await pool.query('ALTER TABLE recipe_items ADD COLUMN unite VARCHAR(20) NULL AFTER quantite');
+        await pool.query(
+          `UPDATE recipe_items ri JOIN products p ON p.id = ri.ingredient_id
+           SET ri.unite = p.unite WHERE ri.unite IS NULL`
+        );
+      }
     })().catch((error) => {
       restaurantSchemaReady = undefined;
       throw error;
@@ -150,11 +159,36 @@ async function createOrderWithItems({ clientId, tableId, items, notes, locationT
         locationId: Number(restaurantLocation.id),
         type: 'SORTIE',
         quantite: Number(it.quantite),
-        sourceModule: 'RESTAURANT',
+        sourceModule: 'RESTAURANT_MENU_SALE',
         referenceId: orderId,
-        motif: `Commande restaurant #${orderId}`,
+        motif: `Plat vendu pour la commande restaurant #${orderId}`,
         allowNegative: false,
       });
+      const [recipeRows] = await conn.query(
+        `SELECT ri.ingredient_id, ri.quantite, COALESCE(ri.unite, ingredient.unite) AS recette_unite,
+                ingredient.unite AS stock_unite
+         FROM recipes r
+         JOIN recipe_items ri ON ri.recipe_id = r.id
+         JOIN products ingredient ON ingredient.id = ri.ingredient_id
+         WHERE r.product_id = ? AND r.id = (SELECT MAX(id) FROM recipes WHERE product_id = ?)
+         ORDER BY r.id DESC, ri.id`,
+        [Number(it.product_id), Number(it.product_id)]
+      );
+      for (const ingredient of recipeRows) {
+        const quantity = Number(ingredient.quantite) * Number(it.quantite);
+        const stockQuantity = convertRecipeQuantity(quantity, ingredient.recette_unite, ingredient.stock_unite);
+        await stock.recordMovement({
+          conn,
+          productId: Number(ingredient.ingredient_id),
+          locationId: Number(restaurantLocation.id),
+          type: 'SORTIE',
+          quantite: stockQuantity,
+          sourceModule: 'RESTAURANT_RECIPE',
+          referenceId: orderId,
+          motif: `Ingrédient utilisé pour la commande restaurant #${orderId}`,
+          allowNegative: false,
+        });
+      }
       await conn.query(
         `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson) VALUES (?, ?, ?, ?, ?)`,
         [orderId, it.product_id, it.quantite, it.prix_unitaire, it.cuisson || null]
@@ -163,6 +197,22 @@ async function createOrderWithItems({ clientId, tableId, items, notes, locationT
     const [order] = await conn.query('SELECT * FROM orders WHERE id = ?', [orderId]);
     return order[0];
   });
+}
+
+function convertRecipeQuantity(quantity, recipeUnit, stockUnit) {
+  const normalizeUnit = (unit) => String(unit || '').trim().toUpperCase().replace(/È|É|Ê/g, 'E');
+  const recipe = normalizeUnit(recipeUnit);
+  const stockUnitNormalized = normalizeUnit(stockUnit);
+  const massInGrams = { G: 1, GR: 1, GRAMME: 1, GRAMMES: 1, KG: 1000, KILO: 1000, KILOGRAMME: 1000, KILOGRAMMES: 1000 };
+  const volumeInMl = { ML: 1, MILLILITRE: 1, MILLILITRES: 1, CL: 10, CENTILITRE: 10, CENTILITRES: 10, L: 1000, LITRE: 1000, LITRES: 1000 };
+  if (recipe === stockUnitNormalized) return quantity;
+  if (massInGrams[recipe] && massInGrams[stockUnitNormalized]) {
+    return quantity * massInGrams[recipe] / massInGrams[stockUnitNormalized];
+  }
+  if (volumeInMl[recipe] && volumeInMl[stockUnitNormalized]) {
+    return quantity * volumeInMl[recipe] / volumeInMl[stockUnitNormalized];
+  }
+  throw ApiError.badRequest(`Unités incompatibles pour un ingrédient : ${recipeUnit} et ${stockUnit}`);
 }
 
 async function updateOrderWithItems({ orderId, clientId, tableId, items, notes, locationType, specialPersonName }) {
