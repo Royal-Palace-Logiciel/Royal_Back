@@ -38,7 +38,9 @@ async function findFinancialTransactionsWithDetails(options = {}) {
                 AND ft.ref_flux_global LIKE '%RESERVATION-%'
                LEFT JOIN clients c ON c.id = r.client_id
                LEFT JOIN rooms room ON room.id = r.room_id`;
-  if (whereSql) sql += ` ${whereSql}`;
+  const filters = ["(COALESCE(ft.ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR r.id IS NOT NULL)"];
+  if (whereSql) filters.push(whereSql.replace(/^WHERE\s*/i, ''));
+  sql += ` WHERE ${filters.join(' AND ')}`;
   sql += ` ORDER BY ${orderBy}`;
   const values = [...whereValues];
   if (limit !== undefined) {
@@ -167,6 +169,9 @@ async function financialSummary() {
      WHERE UPPER(module) IN ('HEBERGEMENT', 'HOTEL')
        AND (UPPER(module) NOT IN ('HEBERGEMENT', 'HOTEL') OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('CREDIT', 'GRATUIT'))
        AND COALESCE(ref_flux_global, '') NOT LIKE 'HEBERGEMENT-STOCK-ADD-%'
+       AND (COALESCE(ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR EXISTS (
+         SELECT 1 FROM reservations r WHERE r.id = financial_transactions.reference_id
+       ))
      GROUP BY UPPER(module), type_flux`
   );
   hotelTransactions.forEach((row) => {
