@@ -41,7 +41,7 @@ async function getHotelBreakfastReportHandler(req, res) {
     `SELECT COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental') AS article,
             COUNT(*) AS quantite, SUM(r.pdj_tarif) AS montant
        FROM reservations r
-      WHERE r.formule_repas <> 'SANS_PENSION'
+      WHERE COALESCE(NULLIF(r.formule_repas, ''), CASE WHEN r.pdj_inclus = 1 THEN 'PETIT_DEJEUNER' ELSE 'SANS_PENSION' END) <> 'SANS_PENSION'
         AND r.date_arrivee <= ? AND r.date_depart > ?
         AND r.statut NOT IN ('ANNULEE', 'NO_SHOW')
       GROUP BY COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental')
