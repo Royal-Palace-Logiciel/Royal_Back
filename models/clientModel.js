@@ -144,17 +144,71 @@ async function createClient(data = {}) {
 // modifiable : toute valeur reçue dans data.code_client est ignorée.
 // Retourne null si le client n'existe pas (le contrôleur transforme ça en 404).
 async function updateClient(id, data = {}) {
-  const [existingRows] = await pool.query('SELECT id FROM clients WHERE id = ?', [id]);
+  const [existingRows] = await pool.query('SELECT id, type_client FROM clients WHERE id = ?', [id]);
   if (!existingRows[0]) return null;
 
   const payload = pickClientFields(data);
+  const typeClient = data.type_client || existingRows[0].type_client || 'INDIVIDUEL';
+  return withTransaction(async (conn) => {
+    if (Object.keys(payload).length > 0) {
+      await conn.query('UPDATE clients SET ? WHERE id = ?', [payload, id]);
+    }
 
-  if (Object.keys(payload).length > 0) {
-    await pool.query('UPDATE clients SET ? WHERE id = ?', [payload, id]);
-  }
+    if (typeClient === 'SOCIETE' || typeClient === 'TOUR_OPERATEUR') {
+      const companyFields = [
+        data.nom_societe || data.nom || null,
+        data.adresse || null,
+        data.nif || null,
+        data.stat || null,
+        data.rcs || null,
+        data.cif || null,
+        data.telephone || null,
+        data.email || null,
+      ];
+      if (typeClient === 'TOUR_OPERATEUR') {
+        await conn.query('DELETE FROM hotel_societes WHERE client_id = ?', [id]);
+        await conn.query(
+          `INSERT INTO hotel_tour_operators
+             (client_id, nom_societe, adresse, nif, stat, rcs, cif, telephone, email, reference_client)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE nom_societe = VALUES(nom_societe), adresse = VALUES(adresse),
+             nif = VALUES(nif), stat = VALUES(stat), rcs = VALUES(rcs), cif = VALUES(cif),
+             telephone = VALUES(telephone), email = VALUES(email), reference_client = VALUES(reference_client)`,
+          [id, ...companyFields, data.reference_client || '']
+        );
+      } else {
+        await conn.query('DELETE FROM hotel_tour_operators WHERE client_id = ?', [id]);
+        await conn.query(
+          `INSERT INTO hotel_societes
+             (client_id, nom_societe, adresse, nif, stat, rcs, cif, telephone, email)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+           ON DUPLICATE KEY UPDATE nom_societe = VALUES(nom_societe), adresse = VALUES(adresse),
+             nif = VALUES(nif), stat = VALUES(stat), rcs = VALUES(rcs), cif = VALUES(cif),
+             telephone = VALUES(telephone), email = VALUES(email)`,
+          [id, ...companyFields]
+        );
+      }
+    } else {
+      await conn.query('DELETE FROM hotel_societes WHERE client_id = ?', [id]);
+      await conn.query('DELETE FROM hotel_tour_operators WHERE client_id = ?', [id]);
+    }
 
-  const [rows] = await pool.query('SELECT * FROM clients WHERE id = ?', [id]);
-  return rows[0];
+    const [rows] = await conn.query('SELECT * FROM clients WHERE id = ?', [id]);
+    return rows[0];
+  });
+}
+
+async function findCompanyDetails(clientId) {
+  const [tourOperators] = await pool.query(
+    'SELECT nom_societe, nif, stat, rcs, cif, reference_client FROM hotel_tour_operators WHERE client_id = ? LIMIT 1',
+    [clientId]
+  );
+  if (tourOperators[0]) return tourOperators[0];
+  const [companies] = await pool.query(
+    'SELECT nom_societe, nif, stat, rcs, cif, NULL AS reference_client FROM hotel_societes WHERE client_id = ? LIMIT 1',
+    [clientId]
+  );
+  return companies[0] || null;
 }
 
 async function findByClientId(id) {
@@ -274,6 +328,6 @@ async function upsertKyc(clientId, data = {}) {
 module.exports = {
   Clients, ClientAccounts, LoyaltyPoints, ClientKyc,
   createClient, updateClient, peekNextClientCode,
-  findByClientId, search, adjustAccountBalance,
+  findByClientId, findCompanyDetails, search, adjustAccountBalance,
   findKycByClientId, upsertKyc,
 };

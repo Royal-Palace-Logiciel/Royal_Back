@@ -2,7 +2,7 @@
 const {
   Clients, ClientAccounts, LoyaltyPoints,
   createClient, updateClient, peekNextClientCode,
-  findByClientId, search, adjustAccountBalance,
+  findByClientId, findCompanyDetails, search, adjustAccountBalance,
   findKycByClientId, upsertKyc,
 } = require('../models/clientModel');
 const { findLatestSignature, findSignatureHistory, createSignature } = require('../models/signatureModel');
@@ -61,11 +61,12 @@ async function updateClientHandler(req, res) {
 async function getOneWithAccount(req, res) {
   const client = await Clients.findById(req.params.id);
   if (!client) throw ApiError.notFound(`Client #${req.params.id} introuvable`);
-  const [account, kyc] = await Promise.all([
+  const [account, kyc, company] = await Promise.all([
     findByClientId(req.params.id),
     findKycByClientId(req.params.id),
+    findCompanyDetails(req.params.id),
   ]);
-  return ok(res, renderClientWithKyc(client, account, kyc));
+  return ok(res, { ...renderClientWithKyc(client, account, kyc), ...(company || {}) });
 }
 
 async function searchClients(req, res) {

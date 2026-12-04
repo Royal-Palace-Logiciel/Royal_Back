@@ -44,6 +44,11 @@ async function createStockHandler(req, res) {
   }
 
   const stockRow = await withTransaction(async (conn) => {
+    const [productRows] = await conn.query(
+      'SELECT c.nom AS categorie FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ? LIMIT 1',
+      [productId]
+    );
+    const isMiniBar = locationId === 5 && /mini\s*[- ]?bar/i.test(productRows[0]?.categorie || '');
     const [existing] = await conn.query(
       'SELECT id FROM stocks WHERE product_id = ? AND location_id = ? FOR UPDATE',
       [productId, locationId]
@@ -62,8 +67,8 @@ async function createStockHandler(req, res) {
         locationId,
         type: 'ENTREE',
         quantite: quantity,
-        sourceModule: 'STOCK_MANUEL',
-        motif: 'Création stock',
+        sourceModule: isMiniBar ? 'MINIBAR' : 'STOCK_MANUEL',
+        motif: isMiniBar ? 'Approvisionnement Mini-bar' : 'Création stock',
         userId: req.user?.id_admin || req.user?.id,
         conn,
       });
@@ -124,8 +129,8 @@ async function createProductWithStockHandler(req, res) {
         locationId,
         type: 'ENTREE',
         quantite: quantity,
-        sourceModule: 'STOCK_MANUEL',
-        motif: 'Création produit et stock hôtel',
+        sourceModule: locationId === 5 && /mini\s*[- ]?bar/i.test(categoryName) ? 'MINIBAR' : 'STOCK_MANUEL',
+        motif: locationId === 5 && /mini\s*[- ]?bar/i.test(categoryName) ? 'Approvisionnement Mini-bar' : 'Création produit et stock hôtel',
         userId: req.user?.id_admin || req.user?.id,
         conn,
       });
@@ -147,6 +152,11 @@ async function updateStockHandler(req, res) {
     const [rows] = await conn.query('SELECT * FROM stocks WHERE id = ? FOR UPDATE', [req.params.id]);
     const existing = rows[0];
     if (!existing) throw ApiError.notFound(`stocks #${req.params.id} introuvable`);
+    const [productRows] = await conn.query(
+      'SELECT c.nom AS categorie FROM products p LEFT JOIN categories c ON c.id = p.category_id WHERE p.id = ? LIMIT 1',
+      [existing.product_id]
+    );
+    const isMiniBar = Number(existing.location_id) === 5 && /mini\s*[- ]?bar/i.test(productRows[0]?.categorie || '');
     if (req.body.quantite !== undefined) {
       if (Number(existing.location_id) === 5 && !Number.isInteger(Number(req.body.quantite))) {
         throw ApiError.badRequest('La quantité du stock hôtel doit être un nombre entier');
@@ -158,8 +168,8 @@ async function updateStockHandler(req, res) {
           locationId: existing.location_id,
           type: difference > 0 ? 'ENTREE' : 'SORTIE',
           quantite: Math.abs(difference),
-          sourceModule: 'STOCK_MANUEL',
-          motif: 'Modification manuelle',
+          sourceModule: isMiniBar ? 'MINIBAR' : 'STOCK_MANUEL',
+          motif: isMiniBar ? 'Approvisionnement Mini-bar' : 'Modification manuelle',
           userId: req.user?.id_admin || req.user?.id,
           conn,
         });
@@ -232,6 +242,119 @@ async function movementHandler(req, res, next) {
     });
 
     return created(res, movement);
+  } catch (err) {
+    next(err);
+  }
+}
+
+// Vente minibar : la sortie d'inventaire et l'entrée de caisse sont atomiques.
+async function minibarSaleHandler(req, res, next) {
+  try {
+    const items = Array.isArray(req.body.items) ? req.body.items : [];
+    const paymentMethod = String(req.body.moyen_paiement || 'ESPECES').trim().toUpperCase();
+    const allowedPaymentMethods = ['ESPECES', 'TPE', 'MVOLA', 'ORANGE_MONEY', 'CARTE', 'VIREMENT'];
+    if (!items.length) throw ApiError.badRequest('Ajoutez au moins un article au panier.');
+    if (!allowedPaymentMethods.includes(paymentMethod)) throw ApiError.badRequest('Mode de paiement invalide.');
+
+    const result = await withTransaction(async (conn) => {
+      const normalizedItems = [];
+      for (const item of items) {
+        const productId = Number(item.product_id);
+        const quantity = Number(item.quantite);
+        if (!Number.isInteger(productId) || productId <= 0 || !Number.isInteger(quantity) || quantity <= 0) {
+          throw ApiError.badRequest('Les articles et quantités du panier sont invalides.');
+        }
+        const [[product]] = await conn.query(
+          `SELECT p.id, p.nom, p.prix_vente, c.nom AS categorie
+           FROM products p LEFT JOIN categories c ON c.id = p.category_id
+           WHERE p.id = ? AND p.actif = 1 LIMIT 1`,
+          [productId]
+        );
+        if (!product || !String(product.categorie || '').toLowerCase().includes('mini')) {
+          throw ApiError.badRequest('Un article du panier n’appartient pas à la catégorie Mini-bar.');
+        }
+        const unitPrice = Number(product.prix_vente || 0);
+        if (!(unitPrice > 0)) throw ApiError.badRequest(`Prix de vente manquant pour ${product.nom}.`);
+        normalizedItems.push({ productId, nom: product.nom, quantite: quantity, montant: unitPrice * quantity });
+      }
+
+      const total = normalizedItems.reduce((sum, item) => sum + item.montant, 0);
+      const description = `Mini-bar${req.body.client ? ` - ${String(req.body.client).trim().slice(0, 80)}` : ''} : ${normalizedItems.map((item) => `${item.nom} x${item.quantite}`).join(', ')}`;
+      const transactionIds = [];
+      for (const item of normalizedItems) {
+        const itemDescription = `Mini-bar${req.body.client ? ` - ${String(req.body.client).trim().slice(0, 80)}` : ''} : ${item.nom} x${item.quantite}`;
+        const [transaction] = await conn.query(
+          `INSERT INTO financial_transactions (module, type_flux, montant, moyen_paiement, description, statut_sync, created_at)
+           VALUES ('HOTEL', 'ENTREE', ?, ?, ?, 'SYNCED', NOW())`,
+          [item.montant, paymentMethod, itemDescription]
+        );
+        transactionIds.push(transaction.insertId);
+        await stock.recordMovement({
+          productId: item.productId, locationId: 5, type: 'SORTIE', quantite: item.quantite,
+          sourceModule: 'MINIBAR', referenceId: transaction.insertId,
+          motif: `Vente minibar${req.body.client ? ` - ${String(req.body.client).slice(0, 80)}` : ''}`,
+          userId: req.user?.id_admin || null, conn, allowNegative: false,
+        });
+      }
+      return { id: transactionIds[0], transaction_ids: transactionIds, montant: total, moyen_paiement: paymentMethod, description, items: normalizedItems };
+    });
+    return created(res, result);
+  } catch (err) {
+    next(err);
+  }
+}
+
+async function deleteMinibarMovementHandler(req, res, next) {
+  try {
+    const movementId = Number(req.params.id);
+    if (!Number.isInteger(movementId) || movementId <= 0) throw ApiError.badRequest('Identifiant de mouvement invalide.');
+    await withTransaction(async (conn) => {
+      const [movementRows] = await conn.query(
+        'SELECT * FROM stock_movements WHERE id = ? FOR UPDATE', [movementId]
+      );
+      const movement = movementRows[0];
+      if (!movement || Number(movement.location_id) !== 5 || !String(movement.source_module || '').toUpperCase().startsWith('MINIBAR')) {
+        throw ApiError.notFound('Opération Mini-bar introuvable.');
+      }
+      const quantity = Number(movement.quantite || 0);
+      const [[stockRow]] = await conn.query(
+        'SELECT id, quantite FROM stocks WHERE product_id = ? AND location_id = 5 FOR UPDATE',
+        [movement.product_id]
+      );
+      if (!stockRow) throw ApiError.conflict('Le stock correspondant est introuvable.');
+
+      if (movement.source_module === 'MINIBAR_CONSUMPTION') {
+        const [[consumption]] = await conn.query(
+          'SELECT id, room_id FROM minibar_consumptions WHERE id = ? FOR UPDATE', [movement.reference_id]
+        );
+        if (consumption) {
+          await conn.query(
+            'UPDATE room_minibar SET quantite = quantite + ? WHERE room_id = ? AND product_id = ?',
+            [quantity, consumption.room_id, movement.product_id]
+          );
+          await conn.query('DELETE FROM financial_transactions WHERE module = ? AND ref_flux_global = ?',
+            ['HOTEL', `HOTEL-MINIBAR-${consumption.id}`]);
+          await conn.query('DELETE FROM minibar_consumptions WHERE id = ?', [consumption.id]);
+        }
+      } else if (movement.type_mouvement === 'SORTIE') {
+        if (!movement.reference_id) {
+          throw ApiError.conflict('Cette ancienne vente n’est pas liée à sa recette Finance et ne peut pas être supprimée automatiquement.');
+        }
+        const [transactions] = await conn.query(
+          'SELECT id FROM financial_transactions WHERE id = ? AND module = ? FOR UPDATE',
+          [movement.reference_id, 'HOTEL']
+        );
+        if (!transactions.length) throw ApiError.conflict('La recette Finance liée est introuvable; suppression annulée.');
+        await conn.query('DELETE FROM financial_transactions WHERE id = ?', [movement.reference_id]);
+      }
+
+      const stockDelta = movement.type_mouvement === 'SORTIE' ? quantity : -quantity;
+      const resultingQuantity = Number(stockRow.quantite) + stockDelta;
+      if (resultingQuantity < 0) throw ApiError.conflict('La suppression ferait passer le stock en négatif.');
+      await conn.query('UPDATE stocks SET quantite = ? WHERE id = ?', [resultingQuantity, stockRow.id]);
+      await conn.query('DELETE FROM stock_movements WHERE id = ?', [movementId]);
+    });
+    return ok(res, { message: 'Opération Mini-bar supprimée et stock/finance mis à jour.' });
   } catch (err) {
     next(err);
   }
@@ -392,6 +515,12 @@ async function productMovementHistoryHandler(req, res, next) {
     if (start_date && end_date) {
       sql += ' AND DATE(m.created_at) BETWEEN ? AND ?';
       params.push(start_date, end_date);
+    } else if (start_date) {
+      sql += ' AND DATE(m.created_at) >= ?';
+      params.push(start_date);
+    } else if (end_date) {
+      sql += ' AND DATE(m.created_at) <= ?';
+      params.push(end_date);
     } else if (date) {
       sql += ' AND DATE(m.created_at) = ?';
       params.push(date);
@@ -540,6 +669,8 @@ module.exports = {
   purchasesCrud,
   purchaseItemsCrud,
   movementHandler,
+  minibarSaleHandler,
+  deleteMinibarMovementHandler,
   createPurchaseHandler,
   lowStockHandler,
   stockByProductHandler,

@@ -20,6 +20,13 @@ function escapeHtml(input) {
     .replace(/'/g, '&#039;');
 }
 
+const unitFamily = (value) => {
+  const unit = String(value || '').trim().toUpperCase();
+  if (['G', 'GR', 'GRAMME', 'GRAMMES', 'KG', 'KILO', 'KILOGRAMME', 'KILOGRAMMES'].includes(unit)) return 'MASSE';
+  if (['ML', 'MILLILITRE', 'MILLILITRES', 'CL', 'CENTILITRE', 'CENTILITRES', 'L', 'LITRE', 'LITRES'].includes(unit)) return 'VOLUME';
+  return `UNITE:${unit}`;
+};
+
 const tablesCrud = createCrudController(resto.TablesRestaurant, { filterable: ['statut'] });
 const ordersCrud = createCrudController(resto.Orders, { filterable: ['client_id', 'statut', 'source_module'] });
 
@@ -34,7 +41,7 @@ async function getHotelBreakfastReportHandler(req, res) {
     `SELECT COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental') AS article,
             COUNT(*) AS quantite, SUM(r.pdj_tarif) AS montant
        FROM reservations r
-      WHERE r.formule_repas <> 'SANS_PENSION'
+      WHERE COALESCE(NULLIF(r.formule_repas, ''), CASE WHEN r.pdj_inclus = 1 THEN 'PETIT_DEJEUNER' ELSE 'SANS_PENSION' END) <> 'SANS_PENSION'
         AND r.date_arrivee <= ? AND r.date_depart > ?
         AND r.statut NOT IN ('ANNULEE', 'NO_SHOW')
       GROUP BY COALESCE(NULLIF(r.pdj_article_nom, ''), 'Petit-déjeuner continental')
@@ -133,22 +140,24 @@ const productsCrud = {
     return ok(res, product);
   },
   getRecipe: async (req, res) => {
+    await resto.ensureRestaurantSchema();
     const product = await stock.Products.findById(req.params.id);
     if (!product || product.source_module !== 'RESTAURANT') {
       throw ApiError.notFound(`Produit restaurant #${req.params.id} introuvable`);
     }
     const [ingredients] = await pool.query(
-      `SELECT ri.ingredient_id, ri.quantite, p.nom AS ingredient_nom, p.unite
+      `SELECT ri.ingredient_id, ri.quantite, COALESCE(ri.unite, p.unite) AS unite, p.nom AS ingredient_nom
        FROM recipes r
        JOIN recipe_items ri ON ri.recipe_id = r.id
        JOIN products p ON p.id = ri.ingredient_id
-       WHERE r.product_id = ?
+       WHERE r.product_id = ? AND r.id = (SELECT MAX(id) FROM recipes WHERE product_id = ?)
        ORDER BY r.id DESC, ri.id`,
-      [req.params.id]
+      [req.params.id, req.params.id]
     );
     return ok(res, ingredients);
   },
   saveRecipe: async (req, res) => {
+    await resto.ensureRestaurantSchema();
     const productId = Number(req.params.id);
     const ingredients = req.body?.ingredients;
     if (!Number.isInteger(productId) || productId <= 0 || !Array.isArray(ingredients)) {
@@ -157,6 +166,7 @@ const productsCrud = {
     const normalizedIngredients = ingredients.map((ingredient) => ({
       ingredient_id: Number(ingredient.ingredient_id),
       quantite: Number(ingredient.quantite),
+      unite: String(ingredient.unite || '').trim(),
     }));
     if (normalizedIngredients.some((ingredient) =>
       !Number.isInteger(ingredient.ingredient_id) || ingredient.ingredient_id <= 0 ||
@@ -180,12 +190,19 @@ const productsCrud = {
       if (normalizedIngredients.length) {
         const ids = normalizedIngredients.map((ingredient) => ingredient.ingredient_id);
         const [availableIngredients] = await connection.query(
-          `SELECT id FROM products
+          `SELECT id, unite FROM products
            WHERE id IN (?) AND source_module = 'RESTAURANT' AND type_produit = 'MATIERE_PREMIERE' AND actif = 1`,
           [ids]
         );
         if (availableIngredients.length !== ids.length) {
           throw ApiError.badRequest('Un ou plusieurs ingrédients ne sont pas disponibles dans le stock restaurant');
+        }
+        const ingredientById = new Map(availableIngredients.map((item) => [Number(item.id), item]));
+        for (const ingredient of normalizedIngredients) {
+          const stockUnit = ingredientById.get(ingredient.ingredient_id)?.unite;
+          if (!ingredient.unite || unitFamily(ingredient.unite) !== unitFamily(stockUnit)) {
+            throw ApiError.badRequest(`L’unité ${ingredient.unite || '(vide)'} ne correspond pas à l’unité de stock ${stockUnit || ''}`);
+          }
         }
       }
 
@@ -193,36 +210,6 @@ const productsCrud = {
         'SELECT id FROM recipes WHERE product_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE',
         [productId]
       );
-      let hasSavedIngredients = false;
-      if (recipes.length) {
-        const [[recipeItemCount]] = await connection.query(
-          'SELECT COUNT(*) AS total FROM recipe_items WHERE recipe_id = ?',
-          [recipes[0].id]
-        );
-        hasSavedIngredients = Number(recipeItemCount.total) > 0;
-      }
-      if (!hasSavedIngredients && normalizedIngredients.length) {
-        const [locations] = await connection.query(
-          "SELECT id FROM stock_locations WHERE LOWER(nom) LIKE '%restaurant%' ORDER BY id LIMIT 1"
-        );
-        if (!locations.length) {
-          throw ApiError.badRequest('Aucun emplacement de stock Restaurant n’a été trouvé');
-        }
-        for (const ingredient of normalizedIngredients) {
-          await stock.recordMovement({
-            productId: ingredient.ingredient_id,
-            locationId: locations[0].id,
-            type: 'SORTIE',
-            quantite: ingredient.quantite,
-            sourceModule: 'RESTAURANT_RECIPE',
-            referenceId: productId,
-            conn: connection,
-            motif: `Utilisation initiale pour la recette du plat #${productId}`,
-            allowNegative: false,
-          });
-        }
-      }
-
       let recipeId;
       if (recipes.length) {
         recipeId = recipes[0].id;
@@ -237,9 +224,9 @@ const productsCrud = {
       }
 
       if (normalizedIngredients.length) {
-        const values = normalizedIngredients.map((ingredient) => [recipeId, ingredient.ingredient_id, ingredient.quantite]);
+        const values = normalizedIngredients.map((ingredient) => [recipeId, ingredient.ingredient_id, ingredient.quantite, ingredient.unite || null]);
         await connection.query(
-          'INSERT INTO recipe_items (recipe_id, ingredient_id, quantite) VALUES ?',
+          'INSERT INTO recipe_items (recipe_id, ingredient_id, quantite, unite) VALUES ?',
           [values]
         );
       }
