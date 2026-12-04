@@ -77,6 +77,10 @@ async function findReservationWithDetails(id) {
   let query, params;
   if (hasTracking) {
     query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client, room.numero AS room_numero,
+            COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
+            COALESCE(company.nif, tour_operator.nif) AS client_nif,
+            COALESCE(company.stat, tour_operator.stat) AS client_stat,
+            COALESCE(company.rcs, tour_operator.rcs) AS client_rcs,
             creator.nom AS created_by_nom, creator.prenom AS created_by_prenom,
             modifier.nom AS modified_by_nom, modifier.prenom AS modified_by_prenom,
             (COALESCE(r.montant_paye, 0) >= COALESCE(r.montant_total, 0)) AS est_payee,
@@ -92,12 +96,18 @@ async function findReservationWithDetails(id) {
      FROM reservations r
      LEFT JOIN clients c ON c.id = r.client_id
      LEFT JOIN rooms room ON room.id = r.room_id
+     LEFT JOIN hotel_societes company ON company.client_id = c.id
+     LEFT JOIN hotel_tour_operators tour_operator ON tour_operator.client_id = c.id
      LEFT JOIN users creator ON creator.id_admin = r.created_by
      LEFT JOIN users modifier ON modifier.id_admin = r.modified_by
      WHERE r.id = ? LIMIT 1`;
     params = [id];
   } else {
     query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client, room.numero AS room_numero,
+            COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
+            COALESCE(company.nif, tour_operator.nif) AS client_nif,
+            COALESCE(company.stat, tour_operator.stat) AS client_stat,
+            COALESCE(company.rcs, tour_operator.rcs) AS client_rcs,
             (COALESCE(r.montant_paye, 0) >= COALESCE(r.montant_total, 0)) AS est_payee,
             CASE
               WHEN GREATEST(COALESCE(r.montant_total, 0) - COALESCE(r.montant_paye, 0), 0) <= 0
@@ -111,6 +121,8 @@ async function findReservationWithDetails(id) {
      FROM reservations r
      LEFT JOIN clients c ON c.id = r.client_id
      LEFT JOIN rooms room ON room.id = r.room_id
+     LEFT JOIN hotel_societes company ON company.client_id = c.id
+     LEFT JOIN hotel_tour_operators tour_operator ON tour_operator.client_id = c.id
      WHERE r.id = ? LIMIT 1`;
     params = [id];
   }
