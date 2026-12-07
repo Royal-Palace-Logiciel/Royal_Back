@@ -6,7 +6,7 @@ const barProductModel = require('../models/barProduct.model');
 const { addTransaction, ensureBarTransactionsSchema } = require('../models/barTransaction.model');
 const { getBarReport, saveBarReport } = require('../models/barReport.model');
 const { ensureBarOrderTables, listBarOrders, listBarHistory, createBarOrder, updateBarOrder, deleteBarOrder, updateBarOrderStatus, closeAllBarOrders } = require('../models/barOrder.model');
-const { getProductHistory } = require('../models/barProductHistory.model');
+const { getProductHistory, deleteProductHistoryGroup } = require('../models/barProductHistory.model');
 const barEquipmentModel = require('../models/barEquipment.model');
 const { createCrudController } = require('./controllerFactory');
 const ApiError = require('../utils/ApiError');
@@ -233,6 +233,11 @@ async function getProductHistoryHandler(req, res) {
   return ok(res, history);
 }
 
+async function deleteProductHistoryHandler(req, res) {
+  const result = await deleteProductHistoryGroup({ date: req.params.date, productId: Number(req.params.productId) });
+  return ok(res, result);
+}
+
 function normalizeBarOrderRequest(body = {}) {
   const { client, table, nombre_personnes, moyen_paiement, observation, items, hotel_reservation_id, room_id, room_guest_name, room_account_paid } = body;
   const safeTableValue = Number(table);
@@ -348,7 +353,7 @@ module.exports = {
   addBarStockHandler, updateBarStockHandler, deleteBarStockHandler,
   addTransactionHandler, latestTransactionsByProductHandler, listTransactionsHandler,
   listBarOrdersHandler, listBarHistoryHandler, getBarReportHandler, saveBarReportHandler,
-  getProductHistoryHandler,
+  getProductHistoryHandler, deleteProductHistoryHandler,
   createBarOrderHandler, updateBarOrderHandler, deleteBarOrderHandler, updateBarOrderStatusHandler, closeAllBarOrdersHandler,
   normalizeBarOrderRequest,
 };

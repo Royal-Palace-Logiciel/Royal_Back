@@ -64,6 +64,7 @@ router.post('/reports', orderRoles, ctrl.saveBarReportHandler);
 
 // Historique produits (admin uniquement)
 router.get('/product-history', adminOnly, ctrl.getProductHistoryHandler);
+router.delete('/product-history/:date/:productId', adminOnly, ctrl.deleteProductHistoryHandler);
 
 router.get('/orders', ctrl.listBarOrdersHandler);
 router.post('/orders', orderRoles, ctrl.createBarOrderHandler);
