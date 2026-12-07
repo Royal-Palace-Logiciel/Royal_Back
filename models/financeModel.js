@@ -227,7 +227,6 @@ async function financialSummary() {
 
   // Le bar possède sa propre table de commandes dans certaines installations.
   const [[barOrdersTable]] = await pool.query("SHOW TABLES LIKE 'bar_orders'");
-  const [[barStockTable]] = await pool.query("SHOW TABLES LIKE 'bar_stock'");
   if (barOrdersTable) {
     const [barOrders] = await pool.query(
       `SELECT COALESCE(SUM(montant_total), 0) AS montant
@@ -248,12 +247,16 @@ async function financialSummary() {
     `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
      WHERE UPPER(module) = 'BAR'
+       AND NOT (
+         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+         AND COALESCE(ref_flux_global, '') LIKE 'BAR-ORDER-%-STOCK'
+       )
      GROUP BY type_flux`
   );
   barTransactions.forEach((row) => {
-    if (String(row.type_flux || '').toUpperCase().startsWith('ENTREE')) {
-      add('bar', 'entrees', row.montant);
-    }
+    const flux = String(row.type_flux || '').toUpperCase();
+    if (flux.startsWith('ENTREE')) add('bar', 'entrees', row.montant);
+    else if (flux.startsWith('SORTIE')) add('bar', 'sorties', row.montant);
   });
 
   // SPA (piscine) : chaque vente encaissée est inscrite au grand livre (SPA-VENTE-<id>).
@@ -276,7 +279,10 @@ async function financialSummary() {
      JOIN stock_locations sl ON sl.id = s.location_id
      GROUP BY sl.id, sl.nom`
   );
-  stockValues.forEach((row) => add(row.module, 'sorties', row.montant));
+  stockValues.forEach((row) => {
+    if (normaliseModule(row.module) === 'bar') return;
+    add(row.module, 'sorties', row.montant);
+  });
 
   // Le stock Hébergement utilise ses propres tables et doit être valorisé
   // avec le prix défini sur chaque produit.
@@ -289,16 +295,6 @@ async function financialSummary() {
          JOIN hebergement_products hp ON hp.id = hs.product_id`
     );
     add('hebergement', 'sorties', hebergementStockValues[0]?.montant);
-  }
-
-  // Le bar utilise ses propres tables de produits et de stock.
-  if (barStockTable) {
-    const [barStockValues] = await pool.query(
-      `SELECT COALESCE(SUM(bs.quantite * COALESCE(bp.prix, 0)), 0) AS montant
-       FROM bar_stock bs
-       JOIN bar_products bp ON bp.id = bs.product_id`
-    );
-    add('bar', 'sorties', barStockValues[0]?.montant);
   }
 
   const moduleRows = [...modules.values()].map((row) => ({
