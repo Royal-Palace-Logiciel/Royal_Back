@@ -8,6 +8,7 @@ const stock = require('../models/stockModel');
 const PDFDocument = require('pdfkit');
 const { getRestaurantReport, saveRestaurantReport } = require('../models/restaurantReport.model');
 const { getProductHistory } = require('../models/restaurantProductHistory.model');
+const conferenceRoom = require('../models/conferenceRoom.model');
 
 // Simple HTML escaper for values interpolated into the invoice template
 function escapeHtml(input) {
@@ -52,6 +53,21 @@ async function getHotelBreakfastReportHandler(req, res) {
     items: items.map((item) => ({ article: item.article, quantite: Number(item.quantite || 0), montant: Number(item.montant || 0) })),
     total: items.reduce((sum, item) => sum + Number(item.montant || 0), 0),
   });
+}
+
+async function listConferenceBookingsHandler(req, res) {
+  return ok(res, await conferenceRoom.listBookings({ startDate: req.query.start_date, endDate: req.query.end_date }));
+}
+
+async function createConferenceBookingHandler(req, res) {
+  const data = await conferenceRoom.createBooking({
+    salle: req.body?.salle,
+    dateReservation: req.body?.date_reservation,
+    client: req.body?.client,
+    moyenPaiement: req.body?.moyen_paiement,
+    userId: req.user?.id_admin,
+  });
+  return created(res, data);
 }
 
 async function saveRestaurantReportHandler(req, res) {
@@ -1095,6 +1111,7 @@ const restaurantPurchaseDetailHandler = getRestaurantPurchaseByIdHandler;
 
 module.exports = {
   getRestaurantReportHandler, getHotelBreakfastReportHandler, saveRestaurantReportHandler,
+  listConferenceBookingsHandler, createConferenceBookingHandler,
   getProductHistoryHandler,
   tablesCrud, ordersCrud, orderItemsCrud, cashiersCrud, sessionsCrud, productsCrud,
   createOrderHandler, updateOrderHandler, orderDetailHandler, orderInvoiceHandler, ordersInProgressHandler,

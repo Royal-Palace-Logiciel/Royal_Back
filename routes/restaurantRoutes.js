@@ -7,6 +7,8 @@ const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
 router.get('/reports/hotel-breakfast', requireAuth, ctrl.getHotelBreakfastReportHandler);
+router.get('/conference/bookings', requireAuth, ctrl.listConferenceBookingsHandler);
+router.post('/conference/bookings', requireAuth, requireRole('admin', 'manager', 'caisse', 'caissier', 'receptioniste'), ctrl.createConferenceBookingHandler);
 router.get('/reports/:date', requireAuth, ctrl.getRestaurantReportHandler);
 router.post('/reports', requireAuth, requireRole('admin', 'manager', 'caisse', 'caissier'), ctrl.saveRestaurantReportHandler);
 router.delete('/orders/:id', requireAuth, requireRole('admin'), ctrl.ordersCrud.remove);

@@ -215,18 +215,6 @@ async function createBarOrder({ clientName, tableId, nombrePersonnes = 1, moyenP
       );
     }
 
-    // Sortie de stock datée : sans cette écriture, la consommation de stock du
-    // Bar n'a aucune trace temporelle (bar_stock n'a pas d'historique), ce qui
-    // la rend invisible du reporting mensuel par département.
-    if (total > 0) {
-      await conn.query(
-        `INSERT INTO financial_transactions
-           (module, type_flux, montant, reference_id, ref_flux_global, description, statut_sync, created_at)
-         VALUES ('BAR', 'SORTIE', ?, ?, ?, ?, 'SYNCED', NOW())`,
-        [total, orderId, `BAR-ORDER-${orderId}-STOCK`, `Sortie de stock — commande bar #${orderId}`]
-      );
-    }
-
     const transactionItems = (items || []).map((item) => ({
       product_id: item.product_id ?? item.id,
       quantite: Number(item.quantite || 1),
@@ -392,18 +380,6 @@ async function updateBarOrder(id, { clientName, tableId, nombrePersonnes = 1, mo
       );
     }
 
-    // Sortie de stock datée pour les articles ajoutés à une commande existante
-    // (voir la même écriture dans createBarOrder pour le contexte).
-    if (totalNewItems > 0) {
-      await conn.query(
-        `INSERT INTO financial_transactions
-           (module, type_flux, montant, reference_id, ref_flux_global, description, statut_sync, created_at)
-         VALUES ('BAR', 'SORTIE', ?, ?, ?, ?, 'SYNCED', NOW())`,
-        [totalNewItems, id, `BAR-ORDER-${id}-STOCK`, `Sortie de stock — ajout commande bar #${id}`]
-      );
-    }
-
-    const clientId = await findOrCreateClient(clientValue, conn);
     const transactionItems = additions.map((item) => ({
       product_id: item.product_id,
       quantite: item.quantite,
@@ -534,6 +510,14 @@ async function closeAllBarOrders(orderIds = []) {
     if (targetIds.length > 0) {
       await conn.query("UPDATE bar_orders SET statut = 'CLOTUREE', cloture_at = NOW() WHERE id IN (?) AND statut <> 'CLOTUREE'", [targetIds]);
     }
+    // Archive the open BAR finance batch together with the order close. New
+    // payments are then returned as a fresh batch by the finance API.
+    await conn.query(
+      `UPDATE financial_transactions
+       SET cloturee = 1, cloture_at = NOW()
+       WHERE UPPER(COALESCE(module, '')) = 'BAR'
+         AND (cloturee = 0 OR cloturee IS NULL)`
+    );
     return { closed_orders: targetIds.length, archived: true };
   });
 }

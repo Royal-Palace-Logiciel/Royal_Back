@@ -27,6 +27,14 @@ async function closeCashierSession(sessionId, fondFinal) {
       [fondFinal, fondFinal, sessionId]
     );
     if (result.affectedRows > 0) {
+      // Close the current BAR ledger batch. The finance API excludes closed
+      // rows, so the next paid order starts a fresh entry/exit total.
+      await conn.query(
+        `UPDATE financial_transactions
+         SET cloturee = 1, cloture_at = NOW()
+         WHERE UPPER(COALESCE(module, '')) = 'BAR'
+           AND (cloturee = 0 OR cloturee IS NULL)`
+      );
       const [sessions] = await conn.query('SELECT cashier_id FROM bar_sessions WHERE id = ?', [sessionId]);
       if (sessions.length > 0) {
         await conn.query('UPDATE bar_cashiers SET statut = ? WHERE id = ?', ['FERMEE', sessions[0].cashier_id]);
