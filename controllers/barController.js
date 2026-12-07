@@ -3,9 +3,9 @@ const { BarTables, tablesStats, ensureDefaultBarTables } = require('../models/ba
 const { BarCashiers, openCashierSession, closeCashierSession, getCurrentSession } = require('../models/barCashier.model');
 const { BarSessions, sessionStats } = require('../models/barSession.model');
 const barProductModel = require('../models/barProduct.model');
-const { addTransaction } = require('../models/barTransaction.model');
+const { addTransaction, ensureBarTransactionsSchema } = require('../models/barTransaction.model');
 const { getBarReport, saveBarReport } = require('../models/barReport.model');
-const { listBarOrders, listBarHistory, createBarOrder, updateBarOrder, deleteBarOrder, updateBarOrderStatus, closeAllBarOrders } = require('../models/barOrder.model');
+const { ensureBarOrderTables, listBarOrders, listBarHistory, createBarOrder, updateBarOrder, deleteBarOrder, updateBarOrderStatus, closeAllBarOrders } = require('../models/barOrder.model');
 const { getProductHistory } = require('../models/barProductHistory.model');
 const barEquipmentModel = require('../models/barEquipment.model');
 const { createCrudController } = require('./controllerFactory');
@@ -186,6 +186,12 @@ async function latestTransactionsByProductHandler(req, res) {
 
 async function listTransactionsHandler(req, res) {
   const { pool } = require('../config/db');
+  // Cette lecture doit aussi initialiser les tables et colonnes des anciennes installations.
+  await Promise.all([
+    barProductModel.ensureBarProductSchema(),
+    ensureBarTransactionsSchema(),
+    ensureBarOrderTables(),
+  ]);
   const [rows] = await pool.query(
     `SELECT t.*, bp.nom, bp.prix, bp.categorie FROM bar_transactions t
      JOIN bar_products bp ON bp.id = t.product_id
