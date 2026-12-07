@@ -1,5 +1,5 @@
 // models/spaModel.js
-// Module SPA — Piscine : tarifs, caisse (sessions / clôtures comme le PAF),
+// Module SPA — Piscine : tarifs, caisse et clôtures,
 // ventes, abonnements et passages.
 //
 // Chaque vente encaissée est inscrite au grand livre financier (module SPA,
