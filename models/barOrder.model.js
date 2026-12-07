@@ -60,6 +60,12 @@ async function ensureBarOrderTables() {
 
   const [columns] = await pool.query('SHOW COLUMNS FROM bar_orders');
   const existing = new Set(columns.map((column) => column.Field));
+  if (!existing.has('statut')) {
+    await pool.query("ALTER TABLE bar_orders ADD COLUMN statut VARCHAR(30) DEFAULT 'EN_ATTENTE'");
+  }
+  if (!existing.has('montant_total')) {
+    await pool.query('ALTER TABLE bar_orders ADD COLUMN montant_total DECIMAL(10,2) DEFAULT 0.00');
+  }
   if (!existing.has('nombre_personnes')) {
     await pool.query('ALTER TABLE bar_orders ADD COLUMN nombre_personnes INT UNSIGNED NOT NULL DEFAULT 1 AFTER table_id');
   }
@@ -522,6 +528,7 @@ async function closeAllBarOrders(orderIds = []) {
   });
 }
 module.exports = {
+  ensureBarOrderTables,
   listBarOrders,
   listBarHistory,
   createBarOrder,
