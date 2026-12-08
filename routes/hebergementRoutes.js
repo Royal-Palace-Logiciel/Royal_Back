@@ -16,6 +16,7 @@ router.get('/rooms/stats', ctrl.roomStatsHandler);                       // GET 
 router.put('/rooms/:id/status', ctrl.updateRoomStatusHandler);           // PUT /api/hebergement/rooms/:id/status
 router.put('/rooms/:id', ctrl.updateRoomHandler);
 router.use('/rooms', createCrudRouter(ctrl.roomsCrud));
+router.get('/planning/history', ctrl.planningHistoryHandler);
 
 router.get('/equipments/categories', ctrl.equipmentCategoriesHandler);   // GET /api/hebergement/equipments/categories
 router.get('/equipments/stats', ctrl.equipmentStatsHandler);             // GET /api/hebergement/equipments/stats

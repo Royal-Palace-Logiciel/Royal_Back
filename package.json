@@ -16,7 +16,9 @@
     "seed:productType": "node Database/seedProductType.js",
     "seed:ingredients": "node Database/seedRestaurantIngredients.js",
     "seed:refresh": "node Database/seed.js --refresh",
-    "migrate:compatibility": "node Database/runMigration.js Database/migrations/20261105_schema_compatibility.sql"
+    "migrate:compatibility": "node Database/runMigration.js Database/migrations/20261105_schema_compatibility.sql",
+    "migrate:hotel-planning-history": "node Database/runMigration.js Database/migrations/20261208_hotel_planning_history.sql",
+    "migrate:hotel-rooming-pax": "node Database/runMigration.js Database/migrations/20261209_hotel_rooming_pax.sql"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",

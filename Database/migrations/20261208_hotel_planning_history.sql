@@ -1,0 +1,20 @@
+﻿CREATE TABLE IF NOT EXISTS hotel_planning_history (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  action VARCHAR(40) NOT NULL,
+  reservation_id BIGINT UNSIGNED DEFAULT NULL,
+  room_id BIGINT UNSIGNED DEFAULT NULL,
+  old_room_id BIGINT UNSIGNED DEFAULT NULL,
+  old_date_arrivee DATE DEFAULT NULL,
+  old_date_depart DATE DEFAULT NULL,
+  new_date_arrivee DATE DEFAULT NULL,
+  new_date_depart DATE DEFAULT NULL,
+  old_status VARCHAR(30) DEFAULT NULL,
+  new_status VARCHAR(30) DEFAULT NULL,
+  reason TEXT NOT NULL,
+  changed_by BIGINT UNSIGNED DEFAULT NULL,
+  changed_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_hotel_planning_history_changed_at (changed_at),
+  KEY idx_hotel_planning_history_room (room_id),
+  KEY idx_hotel_planning_history_reservation (reservation_id)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
