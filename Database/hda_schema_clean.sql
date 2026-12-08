@@ -432,7 +432,7 @@ CREATE TABLE `categories` (
 CREATE TABLE `clients` (
   `id` bigint(20) UNSIGNED NOT NULL,
   `code_client` varchar(50) DEFAULT NULL,
-  `type_client` enum('INDIVIDUEL','SOCIETE','TOUR_OPERATEUR') NOT NULL DEFAULT 'INDIVIDUEL',
+  `type_client` enum('INDIVIDUEL','SOCIETE','TOUR_OPERATEUR','ONG','PNUD','OMS','OIT') NOT NULL DEFAULT 'INDIVIDUEL',
   `nom` varchar(100) NOT NULL,
   `prenom` varchar(100) DEFAULT NULL,
   `telephone` varchar(50) DEFAULT NULL,

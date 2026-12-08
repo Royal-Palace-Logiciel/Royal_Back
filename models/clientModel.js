@@ -1,6 +1,7 @@
 // models/clientModel.js
 const { pool, withTransaction } = require('../config/db');
 const { createCrudModel } = require('./crudFactory');
+const ORGANIZATION_CLIENT_TYPES = new Set(['SOCIETE', 'ONG', 'PNUD', 'OMS', 'OIT']);
 
 const Clients = createCrudModel({
   table: 'clients',
@@ -107,7 +108,7 @@ async function createClient(data = {}) {
     }
 
     const typeClient = data.type_client || 'INDIVIDUEL';
-    if (typeClient === 'SOCIETE' || typeClient === 'TOUR_OPERATEUR') {
+    if (ORGANIZATION_CLIENT_TYPES.has(typeClient) || typeClient === 'TOUR_OPERATEUR') {
       const companyFields = [
         data.nom_societe || data.nom,
         data.adresse,
@@ -154,7 +155,7 @@ async function updateClient(id, data = {}) {
       await conn.query('UPDATE clients SET ? WHERE id = ?', [payload, id]);
     }
 
-    if (typeClient === 'SOCIETE' || typeClient === 'TOUR_OPERATEUR') {
+    if (ORGANIZATION_CLIENT_TYPES.has(typeClient) || typeClient === 'TOUR_OPERATEUR') {
       const companyFields = [
         data.nom_societe || data.nom || null,
         data.adresse || null,

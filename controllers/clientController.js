@@ -25,7 +25,7 @@ const clientsCrud = createCrudController(Clients, {
 async function createClientHandler(req, res) {
   const data = req.body || {};
   const typeClient = data.type_client || 'INDIVIDUEL';
-  if (!['INDIVIDUEL', 'SOCIETE', 'TOUR_OPERATEUR'].includes(typeClient)) {
+  if (!['INDIVIDUEL', 'SOCIETE', 'TOUR_OPERATEUR', 'ONG', 'PNUD', 'OMS', 'OIT'].includes(typeClient)) {
     throw ApiError.badRequest('type_client invalide');
   }
   const required = typeClient === 'INDIVIDUEL'
@@ -50,6 +50,9 @@ async function nextCodeHandler(req, res) {
 // PUT /api/clients/:id — code_client ne peut plus être modifié une fois attribué
 // (voir clientModel.updateClient, qui ignore silencieusement toute tentative).
 async function updateClientHandler(req, res) {
+  if (req.body?.type_client && !['INDIVIDUEL', 'SOCIETE', 'TOUR_OPERATEUR', 'ONG', 'PNUD', 'OMS', 'OIT'].includes(req.body.type_client)) {
+    throw ApiError.badRequest('type_client invalide');
+  }
   if (req.body?.nom !== undefined && !String(req.body.nom).trim()) {
     throw ApiError.badRequest('Le nom est requis');
   }
