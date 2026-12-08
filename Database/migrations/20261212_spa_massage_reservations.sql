@@ -1,0 +1,20 @@
+CREATE TABLE IF NOT EXISTS spa_massage_reservations (
+  id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+  service_code VARCHAR(40) NOT NULL,
+  service_name VARCHAR(120) NOT NULL,
+  duration_minutes SMALLINT UNSIGNED NOT NULL,
+  price DECIMAL(12,2) NOT NULL DEFAULT 0,
+  room_code ENUM('SINGLE', 'DUO') NOT NULL,
+  masseur_id BIGINT UNSIGNED NOT NULL,
+  client_name VARCHAR(150) NOT NULL,
+  client_phone VARCHAR(40) DEFAULT NULL,
+  starts_at DATETIME NOT NULL,
+  ends_at DATETIME NOT NULL,
+  status ENUM('CONFIRMEE', 'ANNULEE') NOT NULL DEFAULT 'CONFIRMEE',
+  created_by BIGINT UNSIGNED DEFAULT NULL,
+  created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (id),
+  KEY idx_spa_massage_reservations_period (starts_at, ends_at),
+  KEY idx_spa_massage_reservations_masseur (masseur_id, starts_at),
+  KEY idx_spa_massage_reservations_room (room_code, starts_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

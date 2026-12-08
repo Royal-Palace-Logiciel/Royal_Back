@@ -11,6 +11,11 @@ const managers = requireRole('admin', 'manager');
 router.use(requireAuth);
 
 router.get('/tarifs', spaRoles, ctrl.listTarifsHandler);
+router.get('/masseurs', spaRoles, ctrl.spaMasseursHandler);
+router.post('/masseurs', adminOnly, ctrl.createSpaMasseurHandler);
+router.patch('/masseurs/:id', adminOnly, ctrl.updateSpaMasseurHandler);
+router.get('/reservations-massage', spaRoles, ctrl.massageReservationsHandler);
+router.post('/reservations-massage', spaRoles, ctrl.createMassageReservationHandler);
 router.post('/tarifs', adminOnly, ctrl.createTarifHandler);
 router.put('/tarifs/:id', adminOnly, ctrl.updateTarifHandler);
 router.delete('/tarifs/:id', adminOnly, ctrl.deleteTarifHandler);

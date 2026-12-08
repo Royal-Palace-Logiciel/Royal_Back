@@ -19,7 +19,8 @@
     "migrate:compatibility": "node Database/runMigration.js Database/migrations/20261105_schema_compatibility.sql",
     "migrate:hotel-planning-history": "node Database/runMigration.js Database/migrations/20261208_hotel_planning_history.sql",
     "migrate:hotel-rooming-pax": "node Database/runMigration.js Database/migrations/20261209_hotel_rooming_pax.sql",
-    "migrate:hotel-extra-bed": "node Database/runMigration.js Database/migrations/20261210_hotel_extra_bed.sql"
+    "migrate:hotel-extra-bed": "node Database/runMigration.js Database/migrations/20261210_hotel_extra_bed.sql",
+    "migrate:hotel-client-types": "node Database/runMigration.js Database/migrations/20261211_hotel_client_types.sql"
   },
   "dependencies": {
     "bcryptjs": "^2.4.3",
