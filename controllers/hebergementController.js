@@ -359,7 +359,7 @@ reservationsCrud.update = async function(req, res) {
   }
   if (Object.prototype.hasOwnProperty.call(body, 'formule_repas')) {
     const mealPlan = String(body.formule_repas || '').toUpperCase();
-    if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+    if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'BED_EN_LIT', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
       throw ApiError.badRequest('formule_repas invalide');
     }
     body.formule_repas = mealPlan;
@@ -487,7 +487,7 @@ async function createReservationHandler(req, res) {
     throw ApiError.badRequest('tarif_category invalide');
   }
   const mealPlan = String(formule_repas || (pdj_inclus ? 'PETIT_DEJEUNER' : 'SANS_PENSION')).toUpperCase();
-  if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+  if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'BED_EN_LIT', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
     throw ApiError.badRequest('formule_repas invalide');
   }
   const breakfastRate = mealPlan === 'SANS_PENSION' ? 0 : Math.max(0, Number(pdj_tarif) || 0);
