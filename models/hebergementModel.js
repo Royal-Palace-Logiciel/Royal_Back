@@ -57,7 +57,7 @@ const RoomStatusHistory = createCrudModel({
 
 const Reservations = createCrudModel({
   table: 'reservations', pk: 'id',
-  fields: ['client_id', 'room_id', 'pax', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
+  fields: ['client_id', 'room_id', 'pax', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'lit_supplementaire', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
   sortable: ['id', 'date_arrivee', 'date_depart', 'statut', 'created_at', 'updated_at'],
 });
 
@@ -542,7 +542,7 @@ async function isRoomAvailable(roomId, dateArrivee, dateDepart, excludeReservati
 }
 
 // Crée une réservation + ses accompagnants dans une transaction
-async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
+async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, litSupplementaire = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
   return withTransaction(async (conn) => {
     // Utilise le statut envoyé par le contrôleur ou 'EN_COURS' par défaut
     const statusValue = statut || 'EN_COURS';
@@ -555,13 +555,13 @@ async function createReservationWithGuests({ clientId, roomId, reservationGroupI
 
     let query, params;
     if (hasCreatedBy) {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
     } else {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
     }
 
     const [result] = await conn.query(query, params);
