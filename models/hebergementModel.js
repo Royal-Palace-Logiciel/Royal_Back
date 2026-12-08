@@ -57,7 +57,7 @@ const RoomStatusHistory = createCrudModel({
 
 const Reservations = createCrudModel({
   table: 'reservations', pk: 'id',
-  fields: ['client_id', 'room_id', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
+  fields: ['client_id', 'room_id', 'pax', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'lit_supplementaire', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
   sortable: ['id', 'date_arrivee', 'date_depart', 'statut', 'created_at', 'updated_at'],
 });
 
@@ -234,6 +234,7 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   const changesSchedule = movesRoom || changesDates;
   const changesToCancelled = String(data?.statut || '').toUpperCase() === 'ANNULEE';
   let previousReservation = null;
+  let scheduleHistory = null;
   if (changesSchedule || changesToCancelled) {
     const [[current]] = await pool.query('SELECT room_id, date_arrivee, date_depart, statut FROM reservations WHERE id = ? LIMIT 1', [id]);
     if (!current) throw ApiError.notFound('Réservation introuvable');
@@ -241,6 +242,20 @@ Reservations.update = async function (id, data, modifiedBy = null) {
     const roomId = movesRoom ? Number(data.room_id) : Number(current.room_id);
     const dateArrivee = data.date_arrivee || current.date_arrivee;
     const dateDepart = data.date_depart || current.date_depart;
+    const scheduleChanged = roomId !== Number(current.room_id)
+      || String(dateArrivee).slice(0, 10) !== String(current.date_arrivee).slice(0, 10)
+      || String(dateDepart).slice(0, 10) !== String(current.date_depart).slice(0, 10);
+    if (scheduleChanged) {
+      const reason = String(data.reason || '').trim();
+      if (!reason) throw ApiError.badRequest('Le motif du déplacement ou du changement de dates est obligatoire.');
+      scheduleHistory = {
+        action: 'RESERVATION_MOVE', reservationId: id, roomId, oldRoomId: Number(current.room_id),
+        oldDateArrivee: String(current.date_arrivee).slice(0, 10),
+        oldDateDepart: String(current.date_depart).slice(0, 10),
+        newDateArrivee: String(dateArrivee).slice(0, 10), newDateDepart: String(dateDepart).slice(0, 10),
+        reason, changedBy: modifiedBy,
+      };
+    }
     if (new Date(dateDepart) <= new Date(dateArrivee)) throw ApiError.badRequest('La date de départ doit être après la date d’arrivée');
     const targetRoom = roomId ? await Rooms.findById(roomId) : null;
     if (!targetRoom) throw ApiError.badRequest('Chambre introuvable');
@@ -268,6 +283,7 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   
   // Add modified_by to the data only if column exists
   const updateData = { ...data };
+  delete updateData.reason;
   if (modifiedBy && hasModifiedBy) {
     updateData.modified_by = modifiedBy;
   }
@@ -287,6 +303,7 @@ Reservations.update = async function (id, data, modifiedBy = null) {
       await pool.query('UPDATE rooms SET statut = "RESERVEE" WHERE id = ? AND statut = "LIBRE"', [data.room_id]);
     }
   }
+  if (scheduleHistory) await recordHotelPlanningHistory(scheduleHistory);
   if (changesAmount) await ensureEditableProformaInvoice(id, { syncTotal: true });
   return findReservationWithDetails(id);
 };
@@ -525,7 +542,7 @@ async function isRoomAvailable(roomId, dateArrivee, dateDepart, excludeReservati
 }
 
 // Crée une réservation + ses accompagnants dans une transaction
-async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
+async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, litSupplementaire = false, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
   return withTransaction(async (conn) => {
     // Utilise le statut envoyé par le contrôleur ou 'EN_COURS' par défaut
     const statusValue = statut || 'EN_COURS';
@@ -538,13 +555,13 @@ async function createReservationWithGuests({ clientId, roomId, reservationGroupI
 
     let query, params;
     if (hasCreatedBy) {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
     } else {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
     }
 
     const [result] = await conn.query(query, params);
@@ -1361,7 +1378,42 @@ async function getReservationStats() {
 }
 
 // Met à jour uniquement le statut d'une chambre
-async function updateRoomStatus(id, statut) {
+async function recordHotelPlanningHistory(entry) {
+  const {
+    action, reservationId = null, roomId = null, oldRoomId = null,
+    oldDateArrivee = null, oldDateDepart = null, newDateArrivee = null, newDateDepart = null,
+    oldStatus = null, newStatus = null, reason, changedBy = null,
+  } = entry;
+  await pool.query(
+    `INSERT INTO hotel_planning_history
+      (action, reservation_id, room_id, old_room_id, old_date_arrivee, old_date_depart,
+       new_date_arrivee, new_date_depart, old_status, new_status, reason, changed_by, changed_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`,
+    [action, reservationId, roomId, oldRoomId, oldDateArrivee, oldDateDepart,
+      newDateArrivee, newDateDepart, oldStatus, newStatus, reason, changedBy]
+  );
+}
+
+async function listHotelPlanningHistory(limit = 100) {
+  const safeLimit = Math.min(500, Math.max(1, Number(limit) || 100));
+  const [rows] = await pool.query(
+    `SELECT h.*, current_room.numero AS room_numero, previous_room.numero AS old_room_numero,
+            u.nom AS changed_by_nom, u.prenom AS changed_by_prenom,
+            c.nom AS client_nom, c.prenom AS client_prenom
+       FROM hotel_planning_history h
+       LEFT JOIN rooms current_room ON current_room.id = h.room_id
+       LEFT JOIN rooms previous_room ON previous_room.id = h.old_room_id
+       LEFT JOIN users u ON u.id_admin = h.changed_by
+       LEFT JOIN reservations r ON r.id = h.reservation_id
+       LEFT JOIN clients c ON c.id = r.client_id
+      ORDER BY h.changed_at DESC, h.id DESC
+      LIMIT ?`,
+    [safeLimit]
+  );
+  return rows;
+}
+
+async function updateRoomStatus(id, statut, reason = '', changedBy = null) {
   const [existing] = await pool.query('SELECT * FROM rooms WHERE id = ?', [id]);
   if (!existing[0]) throw new Error(`Chambre #${id} introuvable`);
   const ancienStatut = existing[0].statut;
@@ -1370,9 +1422,15 @@ async function updateRoomStatus(id, statut) {
   return withTransaction(async (conn) => {
     await conn.query('UPDATE rooms SET statut = ? WHERE id = ?', [statut, id]);
     await conn.query(
-      `INSERT INTO room_status_history (room_id, ancien_statut, nouveau_statut, changed_at)
-       VALUES (?, ?, ?, NOW())`,
-      [id, ancienStatut, statut]
+      `INSERT INTO room_status_history (room_id, ancien_statut, nouveau_statut, commentaire, changed_by, changed_at)
+       VALUES (?, ?, ?, ?, ?, NOW())`,
+      [id, ancienStatut, statut, reason || null, changedBy]
+    );
+    await conn.query(
+      `INSERT INTO hotel_planning_history
+        (action, room_id, old_status, new_status, reason, changed_by, changed_at)
+       VALUES (?, ?, ?, ?, ?, ?, NOW())`,
+      [statut === 'MAINTENANCE' ? 'ROOM_MAINTENANCE' : statut === 'HORS_SERVICE' ? 'ROOM_BLOCK' : 'ROOM_STATUS', id, ancienStatut, statut, reason || 'Changement de statut', changedBy]
     );
     const [updated] = await conn.query('SELECT * FROM rooms WHERE id = ?', [id]);
     return updated[0];
@@ -1683,6 +1741,7 @@ module.exports = {
   createReservationPayment, applyReservationPaymentTransaction, listReservationPayments, getReservationCollectionReport, getHotelInvoice, updateHotelInvoice, checkIn, checkOut, availableRooms,
   updateMaintenanceStatus, getMaintenanceStats, getReservationStats,
   updateRoomStatus, getEquipmentByCode, getEquipmentCategories, getEquipmentStats,
+  recordHotelPlanningHistory, listHotelPlanningHistory,
   updateRoomEquipmentStatus, getRoomStats, saveMaintenance, saveHousekeepingTask,
   deleteMaintenance, deleteHousekeepingTask, updateHousekeepingStatus, getHousekeepingStats,
   transferStockToMinibar, handleMinibarConsumption, getMinibarWithAlerts, getLowStockMinibarItems, restockMinibar,

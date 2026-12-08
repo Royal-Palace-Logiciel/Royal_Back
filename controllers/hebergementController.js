@@ -343,7 +343,28 @@ reservationsCrud.update = async function(req, res) {
   const id = req.params.id || req.params.reservationId;
   const modifiedBy = req.user?.id_admin || req.user?.id;
   const body = { ...req.body };
+  if (Object.prototype.hasOwnProperty.call(body, 'pax')) {
+    const pax = Number(body.pax);
+    if (!Number.isInteger(pax) || pax < 1 || pax > 20) throw ApiError.badRequest('Le nombre de PAX doit être compris entre 1 et 20.');
+    body.pax = pax;
+  }
   const role = String(req.user?.role || '').toLowerCase();
+  const scheduleFields = ['room_id', 'date_arrivee', 'date_depart'].some((field) => Object.prototype.hasOwnProperty.call(body, field));
+  if (scheduleFields) {
+    const currentReservation = await heb.Reservations.findById(id);
+    if (!currentReservation) throw ApiError.notFound('Réservation introuvable.');
+    const nextRoomId = Number(body.room_id ?? currentReservation.room_id);
+    const nextArrival = String(body.date_arrivee ?? currentReservation.date_arrivee).slice(0, 10);
+    const nextDeparture = String(body.date_depart ?? currentReservation.date_depart).slice(0, 10);
+    const scheduleChanged = nextRoomId !== Number(currentReservation.room_id)
+      || nextArrival !== String(currentReservation.date_arrivee).slice(0, 10)
+      || nextDeparture !== String(currentReservation.date_depart).slice(0, 10);
+    if (scheduleChanged && !String(body.reason || '').trim()) {
+      throw ApiError.badRequest('Le motif du déplacement ou du changement de dates est obligatoire.');
+    }
+    if (scheduleChanged) body.reason = String(body.reason).trim().slice(0, 1000);
+    else delete body.reason;
+  }
   if (String(body.moyen_paiement || '').toUpperCase() === 'GRATUIT'
       || String(body.statut || '').toUpperCase() === 'TERMINEE') {
     const existing = await heb.Reservations.findById(id);
@@ -359,7 +380,7 @@ reservationsCrud.update = async function(req, res) {
   }
   if (Object.prototype.hasOwnProperty.call(body, 'formule_repas')) {
     const mealPlan = String(body.formule_repas || '').toUpperCase();
-    if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+    if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'BED_EN_LIT', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
       throw ApiError.badRequest('formule_repas invalide');
     }
     body.formule_repas = mealPlan;
@@ -469,7 +490,7 @@ async function availableRoomsHandler(req, res) {
 }
 
 async function createReservationHandler(req, res) {
-  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
+  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, lit_supplementaire = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
   if (!client_id || !room_id || !date_arrivee || !date_depart) {
     throw ApiError.badRequest('client_id, room_id, date_arrivee, date_depart sont requis');
   }
@@ -487,7 +508,7 @@ async function createReservationHandler(req, res) {
     throw ApiError.badRequest('tarif_category invalide');
   }
   const mealPlan = String(formule_repas || (pdj_inclus ? 'PETIT_DEJEUNER' : 'SANS_PENSION')).toUpperCase();
-  if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
+  if (!['SANS_PENSION', 'PETIT_DEJEUNER', 'BED_AND_BREAKFAST', 'BED_EN_LIT', 'DEMI_PENSION', 'PENSION_COMPLETE'].includes(mealPlan)) {
     throw ApiError.badRequest('formule_repas invalide');
   }
   const breakfastRate = mealPlan === 'SANS_PENSION' ? 0 : Math.max(0, Number(pdj_tarif) || 0);
@@ -540,6 +561,7 @@ async function createReservationHandler(req, res) {
     pdjArticleNom: mealPlan === 'SANS_PENSION' ? null : String(pdj_article_nom || 'Petit-déjeuner continental').trim().slice(0, 150),
     pdjTarif: breakfastRate,
     litBebe: Boolean(lit_bebe),
+    litSupplementaire: Boolean(lit_supplementaire),
     montantTotal: gross - discountAmount + extras.total,
     servicesExtras: extras.json,
     servicesExtrasTotal: extras.total,
@@ -714,12 +736,25 @@ async function saveReservationCollectionReportHandler(req, res) {
 async function updateRoomStatusHandler(req, res) {
   const { statut } = req.body;
   if (!statut) throw ApiError.badRequest('statut est requis');
+  const room = await heb.Rooms.findById(req.params.id);
+  if (!room) throw ApiError.notFound('Chambre introuvable.');
+  const reason = String(req.body.reason || '').trim().slice(0, 1000);
+  const reasonRequired = ['MAINTENANCE', 'HORS_SERVICE'].includes(String(statut).toUpperCase())
+    || ['MAINTENANCE', 'HORS_SERVICE'].includes(String(room.statut).toUpperCase());
+  if (reasonRequired && !reason) throw ApiError.badRequest('Le motif de maintenance ou de blocage est obligatoire.');
   try {
-    const room = await heb.updateRoomStatus(req.params.id, statut);
-    return ok(res, room);
+    const updatedRoom = await heb.updateRoomStatus(
+      req.params.id, String(statut).toUpperCase(), reason,
+      req.user?.id_admin || req.user?.id
+    );
+    return ok(res, updatedRoom);
   } catch (err) {
     throw ApiError.badRequest(err.message);
   }
+}
+
+async function planningHistoryHandler(req, res) {
+  return ok(res, await heb.listHotelPlanningHistory(req.query.limit));
 }
 
 async function equipmentByCodeHandler(req, res) {
@@ -1112,7 +1147,7 @@ module.exports = {
   availabilityHandler, availableRoomsHandler, updateRoomHandler, updateRoomTypeHandler, createReservationHandler, validateReservationDiscountHandler, reservationPaymentsHandler, createReservationPaymentHandler, createMaintenanceHandler, checkInHandler, checkOutHandler, hotelInvoiceHandler, updateHotelInvoiceHandler,
   updateMaintenanceStatusHandler, maintenanceStatsHandler, reservationStatsHandler,
   reservationCollectionReportHandler, saveReservationCollectionReportHandler,
-  updateRoomStatusHandler, equipmentByCodeHandler, equipmentCategoriesHandler, createEquipmentHandler, updateEquipmentHandler,
+  updateRoomStatusHandler, planningHistoryHandler, equipmentByCodeHandler, equipmentCategoriesHandler, createEquipmentHandler, updateEquipmentHandler,
   equipmentStatsHandler, updateRoomEquipmentStatusHandler,
   roomStatsHandler, updateHousekeepingStatusHandler, housekeepingStatsHandler,
   getHotelProductHistoryHandler,
