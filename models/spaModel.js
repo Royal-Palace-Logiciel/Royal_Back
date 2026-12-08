@@ -36,6 +36,10 @@ function ensureSpaSchema() {
       const sql = fs.readFileSync(path.join(__dirname, '../Database/migrations/20261008_spa_piscine.sql'), 'utf8');
       const statements = sql.split(';').map((statement) => statement.trim()).filter((statement) => /^CREATE/i.test(statement.replace(/^(--[^\n]*\n\s*)+/, '')));
       for (const statement of statements) await pool.query(statement);
+      const reservationSql = fs.readFileSync(path.join(__dirname, '../Database/migrations/20261212_spa_massage_reservations.sql'), 'utf8');
+      for (const statement of reservationSql.split(';').map((item) => item.trim()).filter((item) => /^CREATE/i.test(item))) await pool.query(statement);
+      const masseurSql = fs.readFileSync(path.join(__dirname, '../Database/migrations/20261213_spa_masseurs.sql'), 'utf8');
+      for (const statement of masseurSql.split(';').map((item) => item.trim()).filter((item) => /^CREATE/i.test(item))) await pool.query(statement);
       const [[{ count }]] = await pool.query('SELECT COUNT(*) AS count FROM spa_tarifs');
       if (Number(count) === 0) {
         await pool.query(
@@ -456,6 +460,108 @@ async function roomCharges() {
   return rows.map((row) => ({ hotelReservationId: Number(row.hotel_reservation_id), total: Number(row.total || 0) }));
 }
 
+const MASSAGE_SERVICES = {
+  CALIFORNIEN: { name: 'Massage Californien', duration: 60, price: 65000 },
+  INDIEN: { name: 'Massage Indien', duration: 60, price: 65000 },
+  HAWAIEN: { name: 'Massage Hawaïen', duration: 60, price: 65000 },
+  VISAGE: { name: 'Visage', duration: 30, price: 45000 },
+  DOS: { name: 'Dos', duration: 30, price: 45000 },
+  JAMBES: { name: 'Jambes', duration: 30, price: 45000 },
+  REFLEXOLOGIE: { name: 'Réflexologie plantaire', duration: 30, price: 45000 },
+  HAMMAM: { name: 'Hammam', duration: 30, price: 40000 },
+};
+
+async function listSpaMasseurs() {
+  await ensureSpaSchema();
+  const [rows] = await pool.query('SELECT id, nom AS name, actif AS active FROM spa_masseurs ORDER BY actif DESC, nom');
+  return rows.map((row) => ({ id: Number(row.id), name: row.name, active: Boolean(row.active) }));
+}
+
+async function createSpaMasseur(name) {
+  await ensureSpaSchema();
+  const normalized = String(name || '').trim().replace(/\s+/g, ' ');
+  if (!normalized) throw ApiError.badRequest('Le nom du masseur est obligatoire');
+  try {
+    const [result] = await pool.query('INSERT INTO spa_masseurs (nom) VALUES (?)', [normalized.slice(0, 150)]);
+    return { id: Number(result.insertId), name: normalized, active: true };
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') throw ApiError.conflict('Ce masseur existe déjà');
+    throw error;
+  }
+}
+
+async function setSpaMasseurActive(id, active) {
+  await ensureSpaSchema();
+  const [result] = await pool.query('UPDATE spa_masseurs SET actif = ? WHERE id = ?', [active ? 1 : 0, id]);
+  if (!result.affectedRows) return null;
+  const [[row]] = await pool.query('SELECT id, nom AS name, actif AS active FROM spa_masseurs WHERE id = ?', [id]);
+  return { id: Number(row.id), name: row.name, active: Boolean(row.active) };
+}
+
+async function listMassageReservations(date) {
+  await ensureSpaSchema();
+  const [rows] = await pool.query(
+    `SELECT r.id, r.service_code AS serviceCode, r.service_name AS serviceName,
+            r.duration_minutes AS duration, r.price, r.room_code AS room,
+            r.masseur_id AS masseurId, m.nom AS masseurName,
+            r.client_name AS clientName, r.client_phone AS clientPhone,
+            DATE_FORMAT(r.starts_at, '%Y-%m-%d %H:%i:%s') AS startsAt,
+            DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt
+       FROM spa_massage_reservations r LEFT JOIN spa_masseurs m ON m.id = r.masseur_id
+      WHERE DATE(r.starts_at) = ? AND r.status = 'CONFIRMEE' ORDER BY r.starts_at, r.room_code`, [date]
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
+}
+
+async function createMassageReservation(data) {
+  await ensureSpaSchema();
+  const service = MASSAGE_SERVICES[data.serviceCode];
+  if (!service) throw ApiError.badRequest('Prestation SPA invalide');
+  const duration = Number(data.durationMinutes || service.duration);
+  if (!Number.isInteger(duration) || duration < service.duration || duration % 30 !== 0) {
+    throw ApiError.badRequest(`La durée doit être un multiple de 30 minutes, au minimum ${service.duration} minutes`);
+  }
+  if (!['SINGLE', 'DUO'].includes(data.room)) throw ApiError.badRequest('Salle invalide');
+  if (!Number.isInteger(Number(data.masseurId)) || Number(data.masseurId) < 1) throw ApiError.badRequest('Choisissez un masseur');
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:00$/.test(data.startsAt)) throw ApiError.badRequest('Date ou heure invalide');
+  const start = new Date(`${data.startsAt.replace(' ', 'T')}Z`);
+  if (Number.isNaN(start.getTime()) || start.getUTCMinutes() % 30 !== 0) throw ApiError.badRequest('Choisissez un créneau de 30 minutes');
+  if (!String(data.clientName || '').trim()) throw ApiError.badRequest('Le nom du client est obligatoire');
+
+  return withTransaction(async (conn) => {
+    const [[lock]] = await conn.query("SELECT GET_LOCK('spa_massage_booking', 5) AS acquired");
+    if (Number(lock.acquired) !== 1) throw ApiError.conflict('Le calendrier est occupé. Réessayez dans un instant.');
+    try {
+      const [[masseur]] = await conn.query('SELECT id FROM spa_masseurs WHERE id = ? AND actif = 1', [data.masseurId]);
+      if (!masseur) throw ApiError.badRequest('Le masseur choisi n’est plus disponible.');
+      const endsAt = new Date(start.getTime() + duration * 60000).toISOString().slice(0, 19).replace('T', ' ');
+      if (data.startsAt.slice(11, 16) < '06:00' || endsAt.slice(0, 10) !== data.startsAt.slice(0, 10) || endsAt.slice(11, 19) > '21:00:00') {
+        throw ApiError.badRequest('Les réservations sont disponibles de 06:00 à 21:00.');
+      }
+      const [[conflict]] = await conn.query(
+        `SELECT id FROM spa_massage_reservations
+          WHERE status = 'CONFIRMEE' AND starts_at < ? AND ends_at > ?
+            AND room_code = ? LIMIT 1 FOR UPDATE`,
+        [endsAt, data.startsAt, data.room]
+      );
+      if (conflict) throw ApiError.conflict('Ce créneau est déjà réservé pour cette salle ou ce masseur.');
+      const [result] = await conn.query(
+        `INSERT INTO spa_massage_reservations
+           (service_code, service_name, duration_minutes, price, room_code, masseur_id, client_name, client_phone, starts_at, ends_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.serviceCode, service.name, duration, service.price * duration / service.duration, data.room, data.masseurId,
+          String(data.clientName).trim().slice(0, 150), String(data.clientPhone || '').trim().slice(0, 40) || null,
+          data.startsAt, endsAt, data.userId || null]
+      );
+      return { id: Number(result.insertId), serviceCode: data.serviceCode, serviceName: service.name, duration,
+        price: service.price * duration / service.duration, room: data.room, masseurId: Number(data.masseurId), clientName: String(data.clientName).trim(),
+        clientPhone: String(data.clientPhone || '').trim(), startsAt: data.startsAt, endsAt };
+    } finally {
+      await conn.query("SELECT RELEASE_LOCK('spa_massage_booking')");
+    }
+  });
+}
+
 module.exports = {
   CATEGORIES,
   PAYMENT_METHODS,
@@ -476,5 +582,10 @@ module.exports = {
   listPassages,
   cancelAbonnement,
   roomCharges,
+  listSpaMasseurs,
+  createSpaMasseur,
+  setSpaMasseurActive,
+  listMassageReservations,
+  createMassageReservation,
   summarizeVentes,
 };

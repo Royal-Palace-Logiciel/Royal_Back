@@ -115,6 +115,39 @@ async function roomChargesHandler(req, res) {
   return ok(res, await spa.roomCharges());
 }
 
+async function spaMasseursHandler(req, res) {
+  const includeInactive = req.query.all === '1' && req.user.role === 'admin';
+  return ok(res, (await spa.listSpaMasseurs()).filter((masseur) => includeInactive || masseur.active));
+}
+
+async function createSpaMasseurHandler(req, res) {
+  return created(res, await spa.createSpaMasseur(req.body?.name));
+}
+
+async function updateSpaMasseurHandler(req, res) {
+  const active = req.body?.active;
+  if (typeof active !== 'boolean') throw ApiError.badRequest('État du masseur invalide');
+  const masseur = await spa.setSpaMasseurActive(req.params.id, active);
+  if (!masseur) throw ApiError.notFound('Masseur introuvable');
+  return ok(res, masseur);
+}
+
+async function massageReservationsHandler(req, res) {
+  const date = String(req.query.date || '');
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw ApiError.badRequest('Date invalide');
+  return ok(res, await spa.listMassageReservations(date));
+}
+
+async function createMassageReservationHandler(req, res) {
+  const body = req.body || {};
+  return created(res, await spa.createMassageReservation({
+    serviceCode: String(body.serviceCode || ''), room: String(body.room || '').toUpperCase(),
+    masseurId: Number(body.masseurId), durationMinutes: Number(body.durationMinutes), startsAt: String(body.startsAt || ''),
+    clientName: String(body.clientName || ''), clientPhone: String(body.clientPhone || ''),
+    userId: req.user.id_admin,
+  }));
+}
+
 module.exports = {
   listTarifsHandler,
   createTarifHandler,
@@ -131,4 +164,9 @@ module.exports = {
   passagesHandler,
   cancelAbonnementHandler,
   roomChargesHandler,
+  spaMasseursHandler,
+  createSpaMasseurHandler,
+  updateSpaMasseurHandler,
+  massageReservationsHandler,
+  createMassageReservationHandler,
 };
