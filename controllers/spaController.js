@@ -134,6 +134,12 @@ async function updateSpaMasseurHandler(req, res) {
 
 async function massageReservationsHandler(req, res) {
   const date = String(req.query.date || '');
+  const start = String(req.query.start || '');
+  const end = String(req.query.end || '');
+  if (start || end) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(start) || !/^\d{4}-\d{2}-\d{2}$/.test(end) || start > end) throw ApiError.badRequest('Période invalide');
+    return ok(res, await spa.listMassageReservations(start, end));
+  }
   if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw ApiError.badRequest('Date invalide');
   return ok(res, await spa.listMassageReservations(date));
 }
@@ -146,6 +152,20 @@ async function createMassageReservationHandler(req, res) {
     clientName: String(body.clientName || ''), clientPhone: String(body.clientPhone || ''),
     userId: req.user.id_admin,
   }));
+}
+
+async function cancelMassageReservationHandler(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest('Réservation invalide');
+  if (!await spa.cancelMassageReservation(id)) throw ApiError.notFound('Réservation introuvable ou déjà annulée');
+  return ok(res, { id, status: 'ANNULEE' });
+}
+
+async function deleteMassageReservationHandler(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id < 1) throw ApiError.badRequest('Réservation invalide');
+  if (!await spa.deleteMassageReservation(id)) throw ApiError.notFound('Réservation introuvable');
+  return ok(res, { id, deleted: true });
 }
 
 module.exports = {
@@ -167,6 +187,8 @@ module.exports = {
   spaMasseursHandler,
   createSpaMasseurHandler,
   updateSpaMasseurHandler,
+  cancelMassageReservationHandler,
+  deleteMassageReservationHandler,
   massageReservationsHandler,
   createMassageReservationHandler,
 };

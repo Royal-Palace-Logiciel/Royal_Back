@@ -16,6 +16,8 @@ router.post('/masseurs', adminOnly, ctrl.createSpaMasseurHandler);
 router.patch('/masseurs/:id', adminOnly, ctrl.updateSpaMasseurHandler);
 router.get('/reservations-massage', spaRoles, ctrl.massageReservationsHandler);
 router.post('/reservations-massage', spaRoles, ctrl.createMassageReservationHandler);
+router.post('/reservations-massage/:id/annuler', spaRoles, ctrl.cancelMassageReservationHandler);
+router.delete('/reservations-massage/:id', spaRoles, ctrl.deleteMassageReservationHandler);
 router.post('/tarifs', adminOnly, ctrl.createTarifHandler);
 router.put('/tarifs/:id', adminOnly, ctrl.updateTarifHandler);
 router.delete('/tarifs/:id', adminOnly, ctrl.deleteTarifHandler);

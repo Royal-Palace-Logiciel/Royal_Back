@@ -498,7 +498,7 @@ async function setSpaMasseurActive(id, active) {
   return { id: Number(row.id), name: row.name, active: Boolean(row.active) };
 }
 
-async function listMassageReservations(date) {
+async function listMassageReservations(date, endDate = date) {
   await ensureSpaSchema();
   const [rows] = await pool.query(
     `SELECT r.id, r.service_code AS serviceCode, r.service_name AS serviceName,
@@ -508,9 +508,24 @@ async function listMassageReservations(date) {
             DATE_FORMAT(r.starts_at, '%Y-%m-%d %H:%i:%s') AS startsAt,
             DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt
        FROM spa_massage_reservations r LEFT JOIN spa_masseurs m ON m.id = r.masseur_id
-      WHERE DATE(r.starts_at) = ? AND r.status = 'CONFIRMEE' ORDER BY r.starts_at, r.room_code`, [date]
+      WHERE DATE(r.starts_at) BETWEEN ? AND ? AND r.status = 'CONFIRMEE' ORDER BY r.starts_at, r.room_code`, [date, endDate]
   );
   return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
+}
+
+async function cancelMassageReservation(id) {
+  await ensureSpaSchema();
+  const [result] = await pool.query(
+    "UPDATE spa_massage_reservations SET status = 'ANNULEE' WHERE id = ? AND status = 'CONFIRMEE'",
+    [id]
+  );
+  return result.affectedRows > 0;
+}
+
+async function deleteMassageReservation(id) {
+  await ensureSpaSchema();
+  const [result] = await pool.query('DELETE FROM spa_massage_reservations WHERE id = ?', [id]);
+  return result.affectedRows > 0;
 }
 
 async function createMassageReservation(data) {
@@ -586,6 +601,8 @@ module.exports = {
   createSpaMasseur,
   setSpaMasseurActive,
   listMassageReservations,
+  cancelMassageReservation,
+  deleteMassageReservation,
   createMassageReservation,
   summarizeVentes,
 };
