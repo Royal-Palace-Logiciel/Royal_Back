@@ -137,6 +137,7 @@ async function updateSpaMasseurHandler(req, res) {
 }
 
 async function massageReservationsHandler(req, res) {
+  if (String(req.query.history || '') === '1') return ok(res, await spa.listMassageReservationHistory());
   const date = String(req.query.date || '');
   const start = String(req.query.start || '');
   const end = String(req.query.end || '');

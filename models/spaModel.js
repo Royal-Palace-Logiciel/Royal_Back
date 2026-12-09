@@ -532,6 +532,22 @@ async function listMassageReservations(date, endDate = date) {
   return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
 }
 
+async function listMassageReservationHistory() {
+  await ensureSpaSchema();
+  const [rows] = await pool.query(
+    `SELECT r.id, r.service_code AS serviceCode, r.service_name AS serviceName,
+            r.duration_minutes AS duration, r.price, r.room_code AS room,
+            r.masseur_id AS masseurId, m.nom AS masseurName,
+            r.client_name AS clientName, r.client_phone AS clientPhone,
+            DATE_FORMAT(r.starts_at, '%Y-%m-%d %H:%i:%s') AS startsAt,
+            DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt, r.status AS status,
+            r.payment_method AS moyenPaiement
+       FROM spa_massage_reservations r LEFT JOIN spa_masseurs m ON m.id = r.masseur_id
+      ORDER BY r.starts_at DESC, r.id DESC`
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
+}
+
 async function markMassageReservationDone(id) {
   await ensureSpaSchema();
   const [result] = await pool.query(
@@ -652,6 +668,7 @@ module.exports = {
   createSpaMasseur,
   setSpaMasseurActive,
   listMassageReservations,
+  listMassageReservationHistory,
   markMassageReservationDone,
   getSpaMasseurEarnings,
   cancelMassageReservation,
