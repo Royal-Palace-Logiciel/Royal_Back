@@ -23,9 +23,10 @@ router.put('/tarifs/:id', adminOnly, ctrl.updateTarifHandler);
 router.delete('/tarifs/:id', adminOnly, ctrl.deleteTarifHandler);
 
 router.get('/caisse', spaRoles, ctrl.currentCaisseHandler);
+router.get('/ventes', spaRoles, ctrl.ventesHandler);
 router.post('/caisse/close', spaRoles, ctrl.closeHandler);
 router.post('/ventes', spaRoles, ctrl.createVenteHandler);
-router.delete('/ventes/:id', spaRoles, ctrl.cancelVenteHandler);
+router.delete('/ventes/:id', adminOnly, ctrl.cancelVenteHandler);
 
 router.get('/clotures', managers, ctrl.closuresHandler);
 router.get('/clotures/:id', managers, ctrl.closureHandler);

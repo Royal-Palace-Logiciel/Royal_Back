@@ -17,10 +17,10 @@ const PAYMENT_METHODS = ['ESPECES', 'TPE', 'ORANGE_MONEY', 'MVOLA', 'CHAMBRE', '
 // Moyens réservés aux clients de l'hôtel : la vente doit être rattachée à une réservation.
 const HOTEL_PAYMENT_METHODS = ['CHAMBRE', 'OFFERT'];
 
-// Tarifs créés à la première utilisation, à ajuster dans l'onglet « Tarifs ».
+// Tarifs créés à la première utilisation pour les entrées et services piscine.
 const DEFAULT_TARIFS = [
   ['Entrée adulte', 'ENTREE', 15000, null, null],
-  ['Entrée enfant', 'ENTREE', 8000, null, null],
+  ['Entrée enfant', 'ENTREE', 10000, null, null],
   ['Serviette', 'LOCATION', 3000, null, null],
   ['Transat', 'LOCATION', 5000, null, null],
   ['Casier', 'LOCATION', 2000, null, null],
@@ -47,6 +47,10 @@ function ensureSpaSchema() {
           [DEFAULT_TARIFS.map((tarif, index) => [...tarif, index + 1])]
         );
       }
+      // Met à jour l'ancien tarif enfant initial (8 000 Ar) vers le tarif piscine demandé.
+      await pool.query(
+        "UPDATE spa_tarifs SET prix = 10000 WHERE categorie = 'ENTREE' AND nom = 'Entrée enfant' AND prix = 8000"
+      );
     })().catch((error) => {
       schemaReady = undefined;
       throw error;
@@ -198,6 +202,12 @@ async function getCurrentCaisse(userId) {
     ventes,
     summary: summarizeVentes(ventes),
   };
+}
+
+async function listVentes() {
+  await ensureSpaSchema();
+  const [rows] = await pool.query('SELECT * FROM spa_ventes ORDER BY date_vente DESC, id DESC');
+  return rows.map(mapVente);
 }
 
 function abonnementNumero() {
@@ -587,6 +597,7 @@ module.exports = {
   updateTarif,
   deleteTarif,
   getCurrentCaisse,
+  listVentes,
   createVente,
   cancelVente,
   closeCurrentSession,

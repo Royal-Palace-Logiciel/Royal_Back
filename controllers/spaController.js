@@ -71,6 +71,10 @@ async function currentCaisseHandler(req, res) {
   return ok(res, await spa.getCurrentCaisse(req.user.id_admin));
 }
 
+async function ventesHandler(req, res) {
+  return ok(res, await spa.listVentes());
+}
+
 async function createVenteHandler(req, res) {
   return created(res, await spa.createVente({ ...normalizeVente(req.body), userId: req.user.id_admin }));
 }
@@ -174,6 +178,7 @@ module.exports = {
   updateTarifHandler,
   deleteTarifHandler,
   currentCaisseHandler,
+  ventesHandler,
   createVenteHandler,
   cancelVenteHandler,
   closeHandler,
