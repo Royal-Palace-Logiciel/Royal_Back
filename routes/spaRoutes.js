@@ -15,15 +15,20 @@ router.get('/masseurs', spaRoles, ctrl.spaMasseursHandler);
 router.post('/masseurs', adminOnly, ctrl.createSpaMasseurHandler);
 router.patch('/masseurs/:id', adminOnly, ctrl.updateSpaMasseurHandler);
 router.get('/reservations-massage', spaRoles, ctrl.massageReservationsHandler);
+router.get('/masseurs/remunerations', adminOnly, ctrl.spaMasseurEarningsHandler);
 router.post('/reservations-massage', spaRoles, ctrl.createMassageReservationHandler);
+router.post('/reservations-massage/:id/terminer', adminOnly, ctrl.markMassageReservationDoneHandler);
+router.post('/reservations-massage/:id/annuler', spaRoles, ctrl.cancelMassageReservationHandler);
+router.delete('/reservations-massage/:id', spaRoles, ctrl.deleteMassageReservationHandler);
 router.post('/tarifs', adminOnly, ctrl.createTarifHandler);
 router.put('/tarifs/:id', adminOnly, ctrl.updateTarifHandler);
 router.delete('/tarifs/:id', adminOnly, ctrl.deleteTarifHandler);
 
 router.get('/caisse', spaRoles, ctrl.currentCaisseHandler);
+router.get('/ventes', spaRoles, ctrl.ventesHandler);
 router.post('/caisse/close', spaRoles, ctrl.closeHandler);
 router.post('/ventes', spaRoles, ctrl.createVenteHandler);
-router.delete('/ventes/:id', spaRoles, ctrl.cancelVenteHandler);
+router.delete('/ventes/:id', adminOnly, ctrl.cancelVenteHandler);
 
 router.get('/clotures', managers, ctrl.closuresHandler);
 router.get('/clotures/:id', managers, ctrl.closureHandler);

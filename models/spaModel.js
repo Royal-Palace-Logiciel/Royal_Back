@@ -17,10 +17,10 @@ const PAYMENT_METHODS = ['ESPECES', 'TPE', 'ORANGE_MONEY', 'MVOLA', 'CHAMBRE', '
 // Moyens réservés aux clients de l'hôtel : la vente doit être rattachée à une réservation.
 const HOTEL_PAYMENT_METHODS = ['CHAMBRE', 'OFFERT'];
 
-// Tarifs créés à la première utilisation, à ajuster dans l'onglet « Tarifs ».
+// Tarifs créés à la première utilisation pour les entrées et services piscine.
 const DEFAULT_TARIFS = [
   ['Entrée adulte', 'ENTREE', 15000, null, null],
-  ['Entrée enfant', 'ENTREE', 8000, null, null],
+  ['Entrée enfant', 'ENTREE', 10000, null, null],
   ['Serviette', 'LOCATION', 3000, null, null],
   ['Transat', 'LOCATION', 5000, null, null],
   ['Casier', 'LOCATION', 2000, null, null],
@@ -40,6 +40,14 @@ function ensureSpaSchema() {
       for (const statement of reservationSql.split(';').map((item) => item.trim()).filter((item) => /^CREATE/i.test(item))) await pool.query(statement);
       const masseurSql = fs.readFileSync(path.join(__dirname, '../Database/migrations/20261213_spa_masseurs.sql'), 'utf8');
       for (const statement of masseurSql.split(';').map((item) => item.trim()).filter((item) => /^CREATE/i.test(item))) await pool.query(statement);
+      await pool.query("ALTER TABLE spa_massage_reservations MODIFY COLUMN status ENUM('CONFIRMEE', 'ANNULEE', 'EFFECTUEE') NOT NULL DEFAULT 'CONFIRMEE'");
+      const [massageColumns] = await pool.query(
+        `SELECT COLUMN_NAME FROM information_schema.COLUMNS
+          WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'spa_massage_reservations' AND COLUMN_NAME = 'payment_method'`
+      );
+      if (!massageColumns.length) {
+        await pool.query("ALTER TABLE spa_massage_reservations ADD COLUMN payment_method ENUM('ESPECES', 'TPE', 'ORANGE_MONEY', 'MVOLA', 'CHAMBRE', 'OFFERT') NOT NULL DEFAULT 'ESPECES' AFTER price");
+      }
       const [[{ count }]] = await pool.query('SELECT COUNT(*) AS count FROM spa_tarifs');
       if (Number(count) === 0) {
         await pool.query(
@@ -47,6 +55,10 @@ function ensureSpaSchema() {
           [DEFAULT_TARIFS.map((tarif, index) => [...tarif, index + 1])]
         );
       }
+      // Met à jour l'ancien tarif enfant initial (8 000 Ar) vers le tarif piscine demandé.
+      await pool.query(
+        "UPDATE spa_tarifs SET prix = 10000 WHERE categorie = 'ENTREE' AND nom = 'Entrée enfant' AND prix = 8000"
+      );
     })().catch((error) => {
       schemaReady = undefined;
       throw error;
@@ -198,6 +210,12 @@ async function getCurrentCaisse(userId) {
     ventes,
     summary: summarizeVentes(ventes),
   };
+}
+
+async function listVentes() {
+  await ensureSpaSchema();
+  const [rows] = await pool.query('SELECT * FROM spa_ventes ORDER BY date_vente DESC, id DESC');
+  return rows.map(mapVente);
 }
 
 function abonnementNumero() {
@@ -498,7 +516,7 @@ async function setSpaMasseurActive(id, active) {
   return { id: Number(row.id), name: row.name, active: Boolean(row.active) };
 }
 
-async function listMassageReservations(date) {
+async function listMassageReservations(date, endDate = date) {
   await ensureSpaSchema();
   const [rows] = await pool.query(
     `SELECT r.id, r.service_code AS serviceCode, r.service_name AS serviceName,
@@ -506,11 +524,74 @@ async function listMassageReservations(date) {
             r.masseur_id AS masseurId, m.nom AS masseurName,
             r.client_name AS clientName, r.client_phone AS clientPhone,
             DATE_FORMAT(r.starts_at, '%Y-%m-%d %H:%i:%s') AS startsAt,
-            DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt
+            DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt, r.status AS status,
+            r.payment_method AS moyenPaiement
        FROM spa_massage_reservations r LEFT JOIN spa_masseurs m ON m.id = r.masseur_id
-      WHERE DATE(r.starts_at) = ? AND r.status = 'CONFIRMEE' ORDER BY r.starts_at, r.room_code`, [date]
+      WHERE DATE(r.starts_at) BETWEEN ? AND ? AND r.status IN ('CONFIRMEE', 'EFFECTUEE') ORDER BY r.starts_at, r.room_code`, [date, endDate]
   );
   return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
+}
+
+async function listMassageReservationHistory() {
+  await ensureSpaSchema();
+  const [rows] = await pool.query(
+    `SELECT r.id, r.service_code AS serviceCode, r.service_name AS serviceName,
+            r.duration_minutes AS duration, r.price, r.room_code AS room,
+            r.masseur_id AS masseurId, m.nom AS masseurName,
+            r.client_name AS clientName, r.client_phone AS clientPhone,
+            DATE_FORMAT(r.starts_at, '%Y-%m-%d %H:%i:%s') AS startsAt,
+            DATE_FORMAT(r.ends_at, '%Y-%m-%d %H:%i:%s') AS endsAt, r.status AS status,
+            r.payment_method AS moyenPaiement
+       FROM spa_massage_reservations r LEFT JOIN spa_masseurs m ON m.id = r.masseur_id
+      ORDER BY r.starts_at DESC, r.id DESC`
+  );
+  return rows.map((row) => ({ ...row, id: Number(row.id), masseurId: Number(row.masseurId), duration: Number(row.duration), price: Number(row.price) }));
+}
+
+async function markMassageReservationDone(id) {
+  await ensureSpaSchema();
+  const [result] = await pool.query(
+    "UPDATE spa_massage_reservations SET status = 'EFFECTUEE' WHERE id = ? AND status = 'CONFIRMEE' AND ends_at <= NOW()",
+    [id]
+  );
+  if (result.affectedRows) return true;
+  const [[row]] = await pool.query('SELECT status, ends_at FROM spa_massage_reservations WHERE id = ?', [id]);
+  if (!row) return false;
+  if (row.status === 'EFFECTUEE') return true;
+  if (row.status !== 'CONFIRMEE') throw ApiError.conflict('Cette réservation ne peut pas être déclarée effectuée.');
+  throw ApiError.conflict('Le massage ne peut être déclaré effectué qu’après son heure de fin.');
+}
+
+async function getSpaMasseurEarnings(startDate, endDate) {
+  await ensureSpaSchema();
+  const [rows] = await pool.query(
+    `SELECT m.id AS masseurId, m.nom AS name,
+            SUM(CASE WHEN r.service_code IN ('CALIFORNIEN', 'INDIEN', 'HAWAIEN') THEN 1 ELSE 0 END) AS bodyCareCount,
+            SUM(CASE WHEN r.service_code IN ('VISAGE', 'DOS', 'JAMBES', 'REFLEXOLOGIE') THEN 1 ELSE 0 END) AS partialMassageCount,
+            SUM(CASE WHEN r.service_code IN ('CALIFORNIEN', 'INDIEN', 'HAWAIEN') THEN 25000 WHEN r.service_code IN ('VISAGE', 'DOS', 'JAMBES', 'REFLEXOLOGIE') THEN 15000 ELSE 0 END) AS salary
+       FROM spa_masseurs m LEFT JOIN spa_massage_reservations r
+         ON r.masseur_id = m.id AND r.status = 'EFFECTUEE' AND DATE(r.starts_at) BETWEEN ? AND ?
+      GROUP BY m.id, m.nom ORDER BY m.nom`,
+    [startDate, endDate]
+  );
+  return rows.map((row) => ({ masseurId: Number(row.masseurId), name: row.name,
+    bodyCareCount: Number(row.bodyCareCount || 0), partialMassageCount: Number(row.partialMassageCount || 0),
+    totalCount: Number(row.bodyCareCount || 0) + Number(row.partialMassageCount || 0), salary: Number(row.salary || 0) }));
+}
+
+async function cancelMassageReservation(id) {
+  await ensureSpaSchema();
+  const [result] = await pool.query(
+    "UPDATE spa_massage_reservations SET status = 'ANNULEE' WHERE id = ? AND status = 'CONFIRMEE'",
+    [id]
+  );
+  return result.affectedRows > 0;
+}
+
+async function deleteMassageReservation(id) {
+  await ensureSpaSchema();
+  const [result] = await pool.query('DELETE FROM spa_massage_reservations WHERE id = ?', [id]);
+  return result.affectedRows > 0;
 }
 
 async function createMassageReservation(data) {
@@ -547,15 +628,15 @@ async function createMassageReservation(data) {
       if (conflict) throw ApiError.conflict('Ce créneau est déjà réservé pour cette salle ou ce masseur.');
       const [result] = await conn.query(
         `INSERT INTO spa_massage_reservations
-           (service_code, service_name, duration_minutes, price, room_code, masseur_id, client_name, client_phone, starts_at, ends_at, created_by)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [data.serviceCode, service.name, duration, service.price * duration / service.duration, data.room, data.masseurId,
+           (service_code, service_name, duration_minutes, price, payment_method, room_code, masseur_id, client_name, client_phone, starts_at, ends_at, created_by)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [data.serviceCode, service.name, duration, service.price * duration / service.duration, data.moyenPaiement || 'ESPECES', data.room, data.masseurId,
           String(data.clientName).trim().slice(0, 150), String(data.clientPhone || '').trim().slice(0, 40) || null,
           data.startsAt, endsAt, data.userId || null]
       );
       return { id: Number(result.insertId), serviceCode: data.serviceCode, serviceName: service.name, duration,
-        price: service.price * duration / service.duration, room: data.room, masseurId: Number(data.masseurId), clientName: String(data.clientName).trim(),
-        clientPhone: String(data.clientPhone || '').trim(), startsAt: data.startsAt, endsAt };
+        price: service.price * duration / service.duration, moyenPaiement: data.moyenPaiement || 'ESPECES', room: data.room, masseurId: Number(data.masseurId), clientName: String(data.clientName).trim(),
+        clientPhone: String(data.clientPhone || '').trim(), startsAt: data.startsAt, endsAt, status: 'CONFIRMEE' };
     } finally {
       await conn.query("SELECT RELEASE_LOCK('spa_massage_booking')");
     }
@@ -572,6 +653,7 @@ module.exports = {
   updateTarif,
   deleteTarif,
   getCurrentCaisse,
+  listVentes,
   createVente,
   cancelVente,
   closeCurrentSession,
@@ -586,6 +668,11 @@ module.exports = {
   createSpaMasseur,
   setSpaMasseurActive,
   listMassageReservations,
+  listMassageReservationHistory,
+  markMassageReservationDone,
+  getSpaMasseurEarnings,
+  cancelMassageReservation,
+  deleteMassageReservation,
   createMassageReservation,
   summarizeVentes,
 };

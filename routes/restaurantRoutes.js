@@ -17,7 +17,6 @@ router.get('/product-history', requireAuth, requireRole('admin'), ctrl.getProduc
 router.get('/stock', ctrl.restaurantStockHandler);
 router.get('/stock/movements', ctrl.restaurantStockMovementsHandler);
 router.post('/stock/adjust', ctrl.adjustRestaurantStockHandler);
-router.post('/stock/consume-portion', ctrl.consumeRestaurantPortionHandler);
 router.get('/stock/locations', ctrl.restaurantStockLocationsHandler);
 // DELETE /api/restaurant/stock?id=... or ?product_id=...&location_id=...
 router.delete('/stock', ctrl.removeRestaurantStockHandler);

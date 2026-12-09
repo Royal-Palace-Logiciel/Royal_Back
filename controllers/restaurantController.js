@@ -62,6 +62,7 @@ async function listConferenceBookingsHandler(req, res) {
 async function createConferenceBookingHandler(req, res) {
   const data = await conferenceRoom.createBooking({
     salle: req.body?.salle,
+    duree: req.body?.duree,
     dateReservation: req.body?.date_reservation,
     client: req.body?.client,
     moyenPaiement: req.body?.moyen_paiement,
@@ -621,7 +622,7 @@ async function restaurantStockLocationsHandler(req, res) {
 }
 
 async function restaurantStockMovementsHandler(req, res) {
-  const conditions = [];
+  const conditions = ["p.source_module = 'RESTAURANT'", "p.type_produit = 'MATIERE_PREMIERE'"];
   const values = [];
   if (req.query.location_id) {
     conditions.push('m.location_id = ?');
@@ -1070,33 +1071,6 @@ async function historyTotalHandler(req, res) {
   });
 }
 
-async function consumeRestaurantPortionHandler(req, res, next) {
-  try {
-    const { product_id, location_id, portion_size, portion_unit, reference_id } = req.body;
-
-    if (!product_id || !location_id || portion_size === undefined) {
-      throw ApiError.badRequest('product_id, location_id et portion_size sont requis');
-    }
-
-    if (isNaN(portion_size) || Number(portion_size) <= 0) {
-      throw ApiError.badRequest('La portion doit être un nombre positif');
-    }
-
-    const result = await stock.consumePortion({
-      productId: product_id,
-      locationId: location_id,
-      portionSize: Number(portion_size),
-      portionUnit: portion_unit || 'g',
-      referenceId: reference_id || null,
-      sourceModule: 'RESTAURANT',
-    });
-
-    return created(res, result);
-  } catch (err) {
-    next(err);
-  }
-}
-
 async function closeAllRestaurantOrdersHandler(req, res) {
   const { order_ids } = req.body || {};
   if (order_ids !== undefined && !Array.isArray(order_ids)) {
@@ -1117,7 +1091,7 @@ module.exports = {
   createOrderHandler, updateOrderHandler, orderDetailHandler, orderInvoiceHandler, ordersInProgressHandler,
   orderInvoicePdfHandler, closeAllRestaurantOrdersHandler,
   restaurantStockHandler, restaurantStockLocationsHandler, restaurantStockMovementsHandler,
-  adjustRestaurantStockHandler, removeRestaurantStockHandler, consumeRestaurantPortionHandler,
+  adjustRestaurantStockHandler, removeRestaurantStockHandler,
   getRestaurantPurchasesHandler, getRestaurantPurchaseByIdHandler,
   listRestaurantPurchasesHandler, restaurantPurchaseDetailHandler, createRestaurantPurchaseHandler,
   menuHandler, updateOrderStatusHandler, historyTotalHandler, openCashierHandler, closeCashierHandler,
