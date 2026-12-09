@@ -316,7 +316,7 @@ const reservationsCrud = createCrudController(heb.Reservations, { filterable: ['
 
 // Transferts / excursions saisis manuellement : nettoie la liste reçue (tableau ou
 // chaîne JSON) et calcule leur total. Retourne { json: null, total: 0 } si vide.
-const EXTRA_SERVICE_TYPES = ['TRANSFERT', 'EXCURSION'];
+const EXTRA_SERVICE_TYPES = ['TRANSFERT', 'EXCURSION', 'PISCINE_SPA'];
 function normalizeServicesExtras(raw) {
   let list = raw;
   if (typeof list === 'string') {
