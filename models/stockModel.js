@@ -299,54 +299,9 @@ async function stockByProduct(productId) {
   return rows;
 }
 
-// Portion-based stock consumption: deduct a portion from total stock
-async function consumePortion({ productId, locationId, portionSize, portionUnit, referenceId = null, sourceModule = 'RESTAURANT' }) {
-  return withTransaction(async (conn) => {
-    // Get current stock
-    const [stockRows] = await conn.query(
-      'SELECT * FROM stocks WHERE product_id = ? AND location_id = ? FOR UPDATE',
-      [productId, locationId]
-    );
-
-    if (!stockRows[0]) {
-      throw new Error('Stock introuvable pour ce produit à cet emplacement');
-    }
-
-    const currentQuantity = Number(stockRows[0].quantite);
-    const portionToConsume = Number(portionSize);
-
-    if (portionToConsume > currentQuantity) {
-      throw new Error(`Stock insuffisant: ${currentQuantity} disponible, ${portionToConsume} demandé`);
-    }
-
-    // Update stock quantity
-    const newQuantity = currentQuantity - portionToConsume;
-    await conn.query(
-      'UPDATE stocks SET quantite = ? WHERE id = ?',
-      [newQuantity, stockRows[0].id]
-    );
-
-    // Record the movement
-    const [mv] = await conn.query(
-      `INSERT INTO stock_movements (product_id, location_id, type_mouvement, quantite, source_module, reference_id, created_at)
-       VALUES (?, ?, 'SORTIE', ?, ?, ?, NOW())`,
-      [productId, locationId, portionToConsume, sourceModule, referenceId]
-    );
-
-    const [movement] = await conn.query('SELECT * FROM stock_movements WHERE id = ?', [mv.insertId]);
-    return {
-      ...movement[0],
-      previous_quantity: currentQuantity,
-      new_quantity: newQuantity,
-      portion_consumed: portionToConsume,
-      portion_unit: portionUnit
-    };
-  });
-}
-
 module.exports = {
   Categories, Subcategories, ProductTypes, Units, Products, StockLocations, Stocks, StockMovements,
   Suppliers, Purchases, PurchaseItems,
-  recordMovement, createPurchaseWithItems, lowStock, stockByProduct, getProductsWithStock, consumePortion, getStockQuantity,
+  recordMovement, createPurchaseWithItems, lowStock, stockByProduct, getProductsWithStock, getStockQuantity,
   ensureStockSchema,
 };

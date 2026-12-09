@@ -153,17 +153,6 @@ async function createOrderWithItems({ clientId, tableId, items, notes, locationT
     const orderId = result.insertId;
 
     for (const it of items) {
-      await stock.recordMovement({
-        conn,
-        productId: Number(it.product_id),
-        locationId: Number(restaurantLocation.id),
-        type: 'SORTIE',
-        quantite: Number(it.quantite),
-        sourceModule: 'RESTAURANT_MENU_SALE',
-        referenceId: orderId,
-        motif: `Plat vendu pour la commande restaurant #${orderId}`,
-        allowNegative: false,
-      });
       const [recipeRows] = await conn.query(
         `SELECT ri.ingredient_id, ri.quantite, COALESCE(ri.unite, ingredient.unite) AS recette_unite,
                 ingredient.unite AS stock_unite
