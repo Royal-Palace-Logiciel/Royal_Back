@@ -154,7 +154,7 @@ async function createOrderWithItems({ clientId, tableId, items, notes, locationT
 
     for (const it of items) {
       const [recipeRows] = await conn.query(
-        `SELECT ri.ingredient_id, ri.quantite, COALESCE(ri.unite, ingredient.unite) AS recette_unite,
+        `SELECT ri.ingredient_id, ingredient.nom AS ingredient_nom, ri.quantite, COALESCE(ri.unite, ingredient.unite) AS recette_unite,
                 ingredient.unite AS stock_unite
          FROM recipes r
          JOIN recipe_items ri ON ri.recipe_id = r.id
@@ -166,17 +166,25 @@ async function createOrderWithItems({ clientId, tableId, items, notes, locationT
       for (const ingredient of recipeRows) {
         const quantity = Number(ingredient.quantite) * Number(it.quantite);
         const stockQuantity = convertRecipeQuantity(quantity, ingredient.recette_unite, ingredient.stock_unite);
-        await stock.recordMovement({
-          conn,
-          productId: Number(ingredient.ingredient_id),
-          locationId: Number(restaurantLocation.id),
-          type: 'SORTIE',
-          quantite: stockQuantity,
-          sourceModule: 'RESTAURANT_RECIPE',
-          referenceId: orderId,
-          motif: `Ingrédient utilisé pour la commande restaurant #${orderId}`,
-          allowNegative: false,
-        });
+        try {
+          await stock.recordMovement({
+            conn,
+            productId: Number(ingredient.ingredient_id),
+            locationId: Number(restaurantLocation.id),
+            type: 'SORTIE',
+            quantite: stockQuantity,
+            sourceModule: 'RESTAURANT_RECIPE',
+            referenceId: orderId,
+            motif: `Ingrédient utilisé pour la commande restaurant #${orderId}`,
+            allowNegative: false,
+          });
+        } catch (error) {
+          if (/^Stock insuffisant/i.test(error.message || '')) {
+            const details = error.message.replace(/^Stock insuffisant\s*:?\s*/i, '');
+            throw ApiError.badRequest(`Stock insuffisant pour l’ingrédient « ${ingredient.ingredient_nom} » : ${details}`);
+          }
+          throw error;
+        }
       }
       await conn.query(
         `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson) VALUES (?, ?, ?, ?, ?)`,
