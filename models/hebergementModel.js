@@ -1395,7 +1395,7 @@ async function recordHotelPlanningHistory(entry) {
 }
 
 async function listHotelPlanningHistory(limit = 100) {
-  const safeLimit = Math.min(500, Math.max(1, Number(limit) || 100));
+  const safeLimit = Math.min(5000, Math.max(1, Number(limit) || 100));
   const [rows] = await pool.query(
     `SELECT h.*, current_room.numero AS room_numero, previous_room.numero AS old_room_numero,
             u.nom AS changed_by_nom, u.prenom AS changed_by_prenom,
@@ -1411,6 +1411,12 @@ async function listHotelPlanningHistory(limit = 100) {
     [safeLimit]
   );
   return rows;
+}
+
+async function deleteHotelPlanningHistory(id) {
+  const [result] = await pool.query('DELETE FROM hotel_planning_history WHERE id = ?', [id]);
+  if (!result.affectedRows) throw new Error('Entrée d’historique introuvable.');
+  return { id: Number(id), deleted: true };
 }
 
 async function updateRoomStatus(id, statut, reason = '', changedBy = null) {
@@ -1741,7 +1747,7 @@ module.exports = {
   createReservationPayment, applyReservationPaymentTransaction, listReservationPayments, getReservationCollectionReport, getHotelInvoice, updateHotelInvoice, checkIn, checkOut, availableRooms,
   updateMaintenanceStatus, getMaintenanceStats, getReservationStats,
   updateRoomStatus, getEquipmentByCode, getEquipmentCategories, getEquipmentStats,
-  recordHotelPlanningHistory, listHotelPlanningHistory,
+  recordHotelPlanningHistory, listHotelPlanningHistory, deleteHotelPlanningHistory,
   updateRoomEquipmentStatus, getRoomStats, saveMaintenance, saveHousekeepingTask,
   deleteMaintenance, deleteHousekeepingTask, updateHousekeepingStatus, getHousekeepingStats,
   transferStockToMinibar, handleMinibarConsumption, getMinibarWithAlerts, getLowStockMinibarItems, restockMinibar,

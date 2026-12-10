@@ -2,10 +2,11 @@
 const express = require('express');
 const ctrl = require('../controllers/hebergementController');
 const { createCrudRouter } = require('./routeFactory');
-const { requireAuth } = require('../middlewares/auth');
+const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
 router.use(requireAuth);
+const adminOnly = requireRole('admin');
 
 router.put('/room-types/:id', ctrl.updateRoomTypeHandler);
 router.use('/room-types', createCrudRouter(ctrl.roomTypesCrud));
@@ -17,6 +18,7 @@ router.put('/rooms/:id/status', ctrl.updateRoomStatusHandler);           // PUT 
 router.put('/rooms/:id', ctrl.updateRoomHandler);
 router.use('/rooms', createCrudRouter(ctrl.roomsCrud));
 router.get('/planning/history', ctrl.planningHistoryHandler);
+router.delete('/planning/history/:id', adminOnly, ctrl.deletePlanningHistoryHandler);
 
 router.get('/equipments/categories', ctrl.equipmentCategoriesHandler);   // GET /api/hebergement/equipments/categories
 router.get('/equipments/stats', ctrl.equipmentStatsHandler);             // GET /api/hebergement/equipments/stats
@@ -46,6 +48,7 @@ router.get('/reservations/history', ctrl.getHotelHistoryHandler);          // GE
 router.get('/reservations/reports/collections', ctrl.reservationCollectionReportHandler);
 router.post('/reservations/reports/collections', ctrl.saveReservationCollectionReportHandler);
 router.get('/users', ctrl.getUsersHandler);                              // GET /api/hebergement/users
+router.delete('/reservations/:id', adminOnly, ctrl.reservationsCrud.remove);
 router.use('/reservations', createCrudRouter(ctrl.reservationsCrud));
 router.use('/reservation-guests', createCrudRouter(ctrl.reservationGuestsCrud));
 

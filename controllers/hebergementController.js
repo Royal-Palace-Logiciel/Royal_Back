@@ -757,6 +757,17 @@ async function planningHistoryHandler(req, res) {
   return ok(res, await heb.listHotelPlanningHistory(req.query.limit));
 }
 
+async function deletePlanningHistoryHandler(req, res) {
+  const id = Number(req.params.id);
+  if (!Number.isSafeInteger(id) || id <= 0) throw ApiError.badRequest('Identifiant d’historique invalide.');
+  try {
+    return ok(res, await heb.deleteHotelPlanningHistory(id));
+  } catch (err) {
+    if (err.message === 'Entrée d’historique introuvable.') throw ApiError.notFound(err.message);
+    throw err;
+  }
+}
+
 async function equipmentByCodeHandler(req, res) {
   try {
     const equipment = await heb.getEquipmentByCode(req.params.code);
@@ -1147,7 +1158,7 @@ module.exports = {
   availabilityHandler, availableRoomsHandler, updateRoomHandler, updateRoomTypeHandler, createReservationHandler, validateReservationDiscountHandler, reservationPaymentsHandler, createReservationPaymentHandler, createMaintenanceHandler, checkInHandler, checkOutHandler, hotelInvoiceHandler, updateHotelInvoiceHandler,
   updateMaintenanceStatusHandler, maintenanceStatsHandler, reservationStatsHandler,
   reservationCollectionReportHandler, saveReservationCollectionReportHandler,
-  updateRoomStatusHandler, planningHistoryHandler, equipmentByCodeHandler, equipmentCategoriesHandler, createEquipmentHandler, updateEquipmentHandler,
+  updateRoomStatusHandler, planningHistoryHandler, deletePlanningHistoryHandler, equipmentByCodeHandler, equipmentCategoriesHandler, createEquipmentHandler, updateEquipmentHandler,
   equipmentStatsHandler, updateRoomEquipmentStatusHandler,
   roomStatsHandler, updateHousekeepingStatusHandler, housekeepingStatsHandler,
   getHotelProductHistoryHandler,
