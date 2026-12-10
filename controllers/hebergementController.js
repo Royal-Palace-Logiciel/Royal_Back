@@ -348,6 +348,13 @@ reservationsCrud.update = async function(req, res) {
     if (!Number.isInteger(pax) || pax < 1 || pax > 20) throw ApiError.badRequest('Le nombre de PAX doit être compris entre 1 et 20.');
     body.pax = pax;
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'is_danger')) {
+    body.is_danger = body.is_danger === true || body.is_danger === 1
+      || ['1', 'true'].includes(String(body.is_danger).toLowerCase());
+  }
+  if (Object.prototype.hasOwnProperty.call(body, 'observation')) {
+    body.observation = typeof body.observation === 'string' ? body.observation.trim().slice(0, 5000) || null : null;
+  }
   const role = String(req.user?.role || '').toLowerCase();
   const scheduleFields = ['room_id', 'date_arrivee', 'date_depart'].some((field) => Object.prototype.hasOwnProperty.call(body, field));
   if (scheduleFields) {
@@ -490,7 +497,7 @@ async function availableRoomsHandler(req, res) {
 }
 
 async function createReservationHandler(req, res) {
-  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, lit_supplementaire = false, remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
+  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, lit_supplementaire = false, is_danger = false, observation = '', remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
   if (!client_id || !room_id || !date_arrivee || !date_depart) {
     throw ApiError.badRequest('client_id, room_id, date_arrivee, date_depart sont requis');
   }
@@ -562,6 +569,8 @@ async function createReservationHandler(req, res) {
     pdjTarif: breakfastRate,
     litBebe: Boolean(lit_bebe),
     litSupplementaire: Boolean(lit_supplementaire),
+    isDanger: is_danger === true || is_danger === 1 || ['1', 'true'].includes(String(is_danger).toLowerCase()),
+    observation: typeof observation === 'string' ? observation.trim().slice(0, 5000) || null : null,
     montantTotal: gross - discountAmount + extras.total,
     servicesExtras: extras.json,
     servicesExtrasTotal: extras.total,

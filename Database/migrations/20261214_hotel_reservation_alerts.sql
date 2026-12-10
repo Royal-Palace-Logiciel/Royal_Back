@@ -1,0 +1,3 @@
+ALTER TABLE reservations
+  ADD COLUMN is_danger TINYINT(1) NOT NULL DEFAULT 0,
+  ADD COLUMN observation TEXT DEFAULT NULL;
