@@ -69,6 +69,7 @@ router.delete('/product-history/:date/:productId', adminOnly, ctrl.deleteProduct
 router.get('/orders', ctrl.listBarOrdersHandler);
 router.post('/orders', orderRoles, ctrl.createBarOrderHandler);
 router.put('/orders/:id', orderRoles, ctrl.updateBarOrderHandler);
+router.post('/orders/:id/payments', cashierRoles, ctrl.processBarOrderPaymentHandler);
 router.put('/orders/:id/status', orderStatusRoles, ctrl.updateBarOrderStatusHandler);
 router.post('/orders/close-all', cashierRoles, ctrl.closeAllBarOrdersHandler);
 router.delete('/orders/:id', requireRole('admin', 'manager'), ctrl.deleteBarOrderHandler);

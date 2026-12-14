@@ -50,6 +50,8 @@ test('restaurant order and payment routes enforce their role groups', () => {
 
 test('bar order staff cannot access cashier transactions', () => {
   assert.equal(authorizeRoute(barRouter, 'post', '/orders', 'barman'), true);
+  assert.equal(authorizeRoute(barRouter, 'post', '/orders/:id/payments', 'caisse'), true);
+  assert.throws(() => authorizeRoute(barRouter, 'post', '/orders/:id/payments', 'barman'), { status: 403 });
   assert.throws(() => authorizeRoute(barRouter, 'post', '/transactions', 'barman'), { status: 403 });
   assert.equal(authorizeRoute(barRouter, 'post', '/transactions', 'caissier'), true);
 });

@@ -5,7 +5,7 @@ const { BarSessions, sessionStats } = require('../models/barSession.model');
 const barProductModel = require('../models/barProduct.model');
 const { addTransaction, ensureBarTransactionsSchema } = require('../models/barTransaction.model');
 const { getBarReport, saveBarReport } = require('../models/barReport.model');
-const { ensureBarOrderTables, listBarOrders, listBarHistory, createBarOrder, updateBarOrder, deleteBarOrder, updateBarOrderStatus, closeAllBarOrders } = require('../models/barOrder.model');
+const { ensureBarOrderTables, listBarOrders, listBarHistory, createBarOrder, updateBarOrder, deleteBarOrder, processBarOrderPayment, updateBarOrderStatus, closeAllBarOrders } = require('../models/barOrder.model');
 const { getProductHistory, deleteProductHistoryGroup } = require('../models/barProductHistory.model');
 const barEquipmentModel = require('../models/barEquipment.model');
 const { createCrudController } = require('./controllerFactory');
@@ -326,12 +326,20 @@ async function deleteBarOrderHandler(req, res) {
 }
 
 async function updateBarOrderStatusHandler(req, res) {
-  const { statut, moyen_paiement } = req.body || {};
+  const { statut, moyen_paiement, modes_paiement } = req.body || {};
   const allowedPayments = ['ESPECES', 'CREDIT', 'TPE', 'ORANGE_MONEY', 'MVOLA', 'GRATUIT'];
   if (moyen_paiement && !allowedPayments.includes(moyen_paiement)) {
     throw ApiError.badRequest('Mode de paiement invalide');
   }
-  const order = await updateBarOrderStatus(req.params.id, statut, moyen_paiement);
+  const order = statut === 'ENCAISSEE'
+    ? await processBarOrderPayment(req.params.id, modes_paiement, moyen_paiement)
+    : await updateBarOrderStatus(req.params.id, statut, moyen_paiement);
+  if (!order) throw ApiError.notFound(`Commande #${req.params.id} introuvable`);
+  return ok(res, order);
+}
+
+async function processBarOrderPaymentHandler(req, res) {
+  const order = await processBarOrderPayment(req.params.id, req.body?.modes_paiement);
   if (!order) throw ApiError.notFound(`Commande #${req.params.id} introuvable`);
   return ok(res, order);
 }
@@ -354,6 +362,6 @@ module.exports = {
   addTransactionHandler, latestTransactionsByProductHandler, listTransactionsHandler,
   listBarOrdersHandler, listBarHistoryHandler, getBarReportHandler, saveBarReportHandler,
   getProductHistoryHandler, deleteProductHistoryHandler,
-  createBarOrderHandler, updateBarOrderHandler, deleteBarOrderHandler, updateBarOrderStatusHandler, closeAllBarOrdersHandler,
+  createBarOrderHandler, updateBarOrderHandler, deleteBarOrderHandler, updateBarOrderStatusHandler, processBarOrderPaymentHandler, closeAllBarOrdersHandler,
   normalizeBarOrderRequest,
 };

@@ -31,6 +31,9 @@ async function ensureRestaurantSchema() {
       if (!paymentColumns.some((column) => column.Field === 'date_paiement')) {
         await pool.query('ALTER TABLE payments ADD COLUMN date_paiement DATETIME NULL AFTER moyen_paiement');
       }
+      if (!paymentColumns.some((column) => column.Field === 'details')) {
+        await pool.query('ALTER TABLE payments ADD COLUMN details TEXT NULL AFTER date_paiement');
+      }
 
       const [ftColumns] = await pool.query('SHOW COLUMNS FROM financial_transactions');
       if (!ftColumns.some((column) => column.Field === 'cloturee')) {
@@ -244,7 +247,17 @@ async function updateOrderWithItems({ orderId, clientId, tableId, items, notes, 
   });
 }
 
+function getRestaurantOrderTotal(order, items) {
+  const storedTotal = Number(order.montant_total || 0);
+  if (Number.isFinite(storedTotal) && storedTotal > 0) return storedTotal;
+  return items.reduce(
+    (sum, item) => sum + Number(item.quantite || 0) * Number(item.prix_unitaire || 0),
+    0
+  );
+}
+
 async function orderWithItems(orderId) {
+  await ensureRestaurantSchema();
   const [orderRows] = await pool.query(
     `SELECT o.*, t.numero AS table_numero
      FROM orders o
@@ -259,11 +272,48 @@ async function orderWithItems(orderId) {
      WHERE oi.order_id = ?`,
     [orderId]
   );
+  const orderTotal = getRestaurantOrderTotal(orderRows[0], items);
   const [payments] = await pool.query(
-    'SELECT moyen_paiement FROM payments WHERE order_id = ? ORDER BY date_paiement DESC, id DESC LIMIT 1',
+    'SELECT id, invoice_id, montant, moyen_paiement, details FROM payments WHERE order_id = ? ORDER BY date_paiement, id',
     [orderId]
   );
-  return { ...orderRows[0], moyen_paiement: payments[0]?.moyen_paiement || null, items };
+  const paymentModes = payments.flatMap((payment) => {
+    const details = payment.details
+      ? (typeof payment.details === 'string' ? JSON.parse(payment.details) : payment.details)
+      : null;
+    if (Array.isArray(details?.modes_paiement)) {
+      return details.modes_paiement.map((method) => ({
+        ...method,
+        payment_id: payment.id,
+        invoice_id: payment.invoice_id,
+      }));
+    }
+    if (payment.moyen_paiement && payment.moyen_paiement !== 'MULTI') {
+      return [{
+        moyen_paiement: payment.moyen_paiement,
+        montant: Number(payment.montant || 0),
+        payment_id: payment.id,
+        invoice_id: payment.invoice_id,
+      }];
+    }
+    return [];
+  });
+  const paymentMethod = payments.length > 1 || payments.some((payment) => payment.moyen_paiement === 'MULTI')
+    ? 'MULTI'
+    : payments[0]?.moyen_paiement || null;
+  return {
+    ...orderRows[0],
+    montant_total: orderTotal,
+    moyen_paiement: paymentMethod,
+    modes_paiement: paymentModes,
+    paiements: payments.map((payment) => ({
+      payment_id: payment.id,
+      invoice_id: payment.invoice_id,
+      montant: Number(payment.montant || 0),
+      moyen_paiement: payment.moyen_paiement,
+    })),
+    items,
+  };
 }
 
 Orders.findAll = async function(options) {
@@ -368,5 +418,6 @@ module.exports = {
   TablesRestaurant, Orders, OrderItems,
   RestaurantCashiers, RestaurantSessions,
   createOrderWithItems, updateOrderWithItems, orderWithItems, ordersByTable, ensureRestaurantSchema,
+  getRestaurantOrderTotal,
   closeAllRestaurantOrders,
 };
