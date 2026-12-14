@@ -5,6 +5,7 @@ const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
 const spaRoles = requireRole('admin', 'manager', 'caisse', 'caissier', 'receptioniste');
+const cashierRoles = requireRole('admin', 'manager', 'caisse', 'caissier');
 const adminOnly = requireRole('admin');
 const managers = requireRole('admin', 'manager');
 
@@ -26,7 +27,7 @@ router.delete('/tarifs/:id', adminOnly, ctrl.deleteTarifHandler);
 
 router.get('/caisse', spaRoles, ctrl.currentCaisseHandler);
 router.get('/ventes', spaRoles, ctrl.ventesHandler);
-router.post('/caisse/close', spaRoles, ctrl.closeHandler);
+router.post('/caisse/close', cashierRoles, ctrl.closeHandler);
 router.post('/ventes', spaRoles, ctrl.createVenteHandler);
 router.delete('/ventes/:id', adminOnly, ctrl.cancelVenteHandler);
 
@@ -39,6 +40,6 @@ router.get('/abonnements/:id/passages', spaRoles, ctrl.passagesHandler);
 router.post('/abonnements/:id/annuler', adminOnly, ctrl.cancelAbonnementHandler);
 
 // Lu par le module Hôtel pour afficher les dépenses piscine portées sur la chambre.
-router.get('/room-charges', ctrl.roomChargesHandler);
+router.get('/room-charges', spaRoles, ctrl.roomChargesHandler);
 
 module.exports = router;
