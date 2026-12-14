@@ -1,11 +1,13 @@
 // routes/authRoutes.js
 const express = require('express');
 const { register, login, verifyAdminPassword, me, changePassword, refreshToken, logout, profile, getConnectionHistory, heartbeat } = require('../controllers/adminController');
-const { requireAuth } = require('../middlewares/auth');
+const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
 
-router.post('/register', register);                              // POST /api/auth/register
+// La création d'un compte est une action d'administration. La laisser publique
+// permettait à n'importe qui de créer un compte, voire de choisir un rôle élevé.
+router.post('/register', requireAuth, requireRole('admin'), register);
 router.post('/login', login);                                     // POST /api/auth/login
 router.post('/verify-admin-password', requireAuth, verifyAdminPassword);
 router.post('/refresh-token', refreshToken);                      // POST /api/auth/refresh-token

@@ -2,6 +2,7 @@ const { pool, withTransaction } = require('../config/db');
 const { createOrder, ensureBarTransactionsSchema } = require('./barTransaction.model');
 const { ensureBarProductSchema } = require('./barProduct.model');
 const ApiError = require('../utils/ApiError');
+const { validateBarPayment } = require('../utils/barPaymentRules');
 
 async function findOrCreateClient(name, connection) {
   const clientName = String(name || '').trim();
@@ -55,6 +56,21 @@ async function ensureBarOrderTables() {
       PRIMARY KEY (id),
       KEY idx_bar_order_items_order_id (order_id),
       CONSTRAINT fk_bar_order_items_order FOREIGN KEY (order_id) REFERENCES bar_orders(id) ON DELETE CASCADE
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+  `);
+
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS bar_order_payments (
+      id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+      bar_order_id BIGINT UNSIGNED NOT NULL,
+      payment_id BIGINT UNSIGNED DEFAULT NULL,
+      invoice_id BIGINT UNSIGNED DEFAULT NULL,
+      montant DECIMAL(14,2) NOT NULL,
+      moyen_paiement VARCHAR(30) NOT NULL,
+      created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (id),
+      KEY idx_bar_order_payments_order (bar_order_id),
+      KEY idx_bar_order_payments_invoice (invoice_id)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
   `);
 
@@ -115,12 +131,26 @@ async function listBarOrders({ createdBy } = {}) {
     'SELECT * FROM bar_order_items WHERE order_id IN (?) ORDER BY id ASC',
     [orderIds]
   );
+  const [paymentRows] = await pool.query(
+    'SELECT * FROM bar_order_payments WHERE bar_order_id IN (?) ORDER BY id ASC',
+    [orderIds]
+  );
 
   const grouped = {};
   for (const item of items || []) {
     const orderId = item.order_id;
     if (!grouped[orderId]) grouped[orderId] = [];
     grouped[orderId].push(item);
+  }
+  const paymentsByOrder = {};
+  for (const payment of paymentRows || []) {
+    (paymentsByOrder[payment.bar_order_id] ||= []).push({
+      payment_id: Number(payment.payment_id),
+      invoice_id: Number(payment.invoice_id),
+      montant: Number(payment.montant || 0),
+      moyen_paiement: payment.moyen_paiement,
+      created_at: payment.created_at,
+    });
   }
 
   return orders.map((order) => ({
@@ -129,6 +159,7 @@ async function listBarOrders({ createdBy } = {}) {
     table: Number(order.table_id),
     nombre_personnes: Number(order.nombre_personnes || 1),
     moyen_paiement: order.moyen_paiement || 'ESPECES',
+    paiements: paymentsByOrder[order.id] || [],
     observation: order.observation || '',
     statut: order.statut,
     total: Number(order.montant_total || 0),
@@ -151,14 +182,29 @@ async function listBarHistory() {
   const orderIds = orders.map((order) => order.id);
   if (!orderIds.length) return [];
   const [items] = await pool.query('SELECT * FROM bar_order_items WHERE order_id IN (?) ORDER BY id ASC', [orderIds]);
+  const [paymentRows] = await pool.query(
+    'SELECT * FROM bar_order_payments WHERE bar_order_id IN (?) ORDER BY id ASC',
+    [orderIds]
+  );
   const grouped = {};
   for (const item of items) (grouped[item.order_id] ||= []).push(item);
+  const paymentsByOrder = {};
+  for (const payment of paymentRows || []) {
+    (paymentsByOrder[payment.bar_order_id] ||= []).push({
+      payment_id: Number(payment.payment_id),
+      invoice_id: Number(payment.invoice_id),
+      montant: Number(payment.montant || 0),
+      moyen_paiement: payment.moyen_paiement,
+      created_at: payment.created_at,
+    });
+  }
   return orders.map((order) => ({
     id: order.id,
     client: order.client_name,
     table: Number(order.table_id),
     nombre_personnes: Number(order.nombre_personnes || 1),
     moyen_paiement: order.moyen_paiement || 'ESPECES',
+    paiements: paymentsByOrder[order.id] || [],
     observation: order.observation || '',
     statut: order.statut,
     total: Number(order.montant_total || 0),
@@ -439,67 +485,162 @@ async function deleteBarOrder(id) {
       );
     }
     await conn.query('DELETE FROM bar_transactions WHERE order_id = ?', [id]);
+    const [orderPayments] = await conn.query(
+      'SELECT invoice_id FROM bar_order_payments WHERE bar_order_id = ?',
+      [id]
+    );
+    const invoiceIds = orderPayments.map((payment) => Number(payment.invoice_id)).filter((invoiceId) => invoiceId > 0);
+    if (invoiceIds.length) {
+      await conn.query('DELETE FROM payments WHERE invoice_id IN (?)', [invoiceIds]);
+      await conn.query('DELETE FROM invoice_items WHERE invoice_id IN (?)', [invoiceIds]);
+      await conn.query('DELETE FROM invoices WHERE id IN (?)', [invoiceIds]);
+    }
+    await conn.query('DELETE FROM bar_order_payments WHERE bar_order_id = ?', [id]);
     await conn.query(
       `DELETE FROM financial_transactions
-       WHERE module = 'BAR' AND ref_flux_global IN (?, ?)`,
-      [`BAR-ORDER-${id}`, `BAR-ORDER-${id}-STOCK`]
+       WHERE module = 'BAR'
+         AND (ref_flux_global IN (?, ?) OR ref_flux_global LIKE CONCAT('BAR-ORDER-', ?, '-INVOICE-%'))`,
+      [`BAR-ORDER-${id}`, `BAR-ORDER-${id}-STOCK`, id]
     );
     await conn.query('DELETE FROM bar_orders WHERE id = ?', [id]);
     return true;
   });
 }
 
-async function updateBarOrderStatus(id, statut, moyenPaiement) {
+async function processBarOrderPayment(id, methods, fallbackMethod) {
   await ensureBarOrderTables();
-  const allowedTransitions = {
-    EN_ATTENTE: 'EN_PREPARATION',
-    EN_PREPARATION: 'PRETE',
-    PRETE: 'SERVIE',
-    SERVIE: 'ENCAISSEE',
-  };
-
   return withTransaction(async (conn) => {
     const [orders] = await conn.query(
-      'SELECT id, statut, moyen_paiement FROM bar_orders WHERE id = ? FOR UPDATE',
+      'SELECT id, statut, moyen_paiement, montant_total, client_name FROM bar_orders WHERE id = ? FOR UPDATE',
       [id]
     );
     if (!orders.length) return null;
 
-    const currentStatus = orders[0].statut;
-    if (allowedTransitions[currentStatus] !== statut) {
+    const order = orders[0];
+    if (order.statut === 'ENCAISSEE') {
+      const [existingPayments] = await conn.query(
+        'SELECT payment_id, invoice_id, montant, moyen_paiement, created_at FROM bar_order_payments WHERE bar_order_id = ? ORDER BY id ASC',
+        [id]
+      );
+      return {
+        id: Number(id),
+        statut: 'ENCAISSEE',
+        montant: Number(order.montant_total || 0),
+        moyen_paiement: order.moyen_paiement,
+        paiements: existingPayments.map((payment) => ({
+          payment_id: Number(payment.payment_id),
+          invoice_id: Number(payment.invoice_id),
+          montant: Number(payment.montant || 0),
+          moyen_paiement: payment.moyen_paiement,
+          created_at: payment.created_at,
+        })),
+        alreadyPaid: true,
+      };
+    }
+
+    if (order.statut !== 'SERVIE') {
       throw ApiError.badRequest('Transition de statut de commande invalide.');
     }
 
-    if (statut === 'ENCAISSEE') {
-      const paymentValue = moyenPaiement || orders[0].moyen_paiement || 'ESPECES';
-      await conn.query('UPDATE bar_orders SET statut = ?, moyen_paiement = ? WHERE id = ?', [statut, paymentValue, id]);
-    } else {
-      await conn.query('UPDATE bar_orders SET statut = ? WHERE id = ?', [statut, id]);
-    }
-    if (statut === 'ENCAISSEE') {
-      await conn.query(
-        "UPDATE bar_transactions SET statut = 'PAYEE' WHERE order_id = ?",
+    let orderTotal = Number(order.montant_total || 0);
+    if (!Number.isFinite(orderTotal) || orderTotal <= 0) {
+      const [[itemsTotal]] = await conn.query(
+        'SELECT COALESCE(SUM(quantite * prix), 0) AS montant_total FROM bar_order_items WHERE order_id = ?',
         [id]
       );
+      orderTotal = Number(itemsTotal?.montant_total || 0);
+    }
+    let requestedMethods = methods;
+    if (requestedMethods === undefined) {
+      requestedMethods = [{
+        moyen_paiement: fallbackMethod || order.moyen_paiement || 'ESPECES',
+        montant: orderTotal,
+      }];
+    }
+    let payment;
+    try {
+      payment = validateBarPayment({ orderTotal, methods: requestedMethods });
+    } catch (error) {
+      throw ApiError.badRequest(error.message);
+    }
 
-      const [[order]] = await conn.query(
-        'SELECT montant_total, client_name FROM bar_orders WHERE id = ?',
-        [id]
+    const paymentMethod = payment.methods.length > 1 ? 'MULTI' : payment.methods[0].moyen_paiement;
+    const recordedPayments = [];
+    for (const method of payment.methods) {
+      const [invoiceResult] = await conn.query(
+        "INSERT INTO invoices (client_id, montant_total, statut) VALUES (NULL, ?, 'PAYEE')",
+        [method.montant]
       );
-      const [[existingTransaction]] = await conn.query(
-        `SELECT id FROM financial_transactions
-         WHERE module = 'BAR' AND ref_flux_global = ? LIMIT 1`,
-        [`BAR-ORDER-${id}`]
+      await conn.query(
+        'INSERT INTO invoice_items (invoice_id, description, montant) VALUES (?, ?, ?)',
+        [invoiceResult.insertId, `Paiement commande Bar #${id} - ${method.moyen_paiement}`, method.montant]
       );
-      if (!existingTransaction) {
-        await conn.query(
-          `INSERT INTO financial_transactions
-             (module, type_flux, montant, reference_id, ref_flux_global, description, statut_sync, created_at)
-           VALUES ('BAR', 'ENTREE', ?, ?, ?, ?, 'SYNCED', NOW())`,
-          [order.montant_total, id, `BAR-ORDER-${id}`, `Encaissement commande bar #${id}`]
-        );
-      }
+      const [paymentResult] = await conn.query(
+        'INSERT INTO payments (invoice_id, montant, moyen_paiement) VALUES (?, ?, ?)',
+        [invoiceResult.insertId, method.montant, method.moyen_paiement]
+      );
+      await conn.query(
+        'INSERT INTO bar_order_payments (bar_order_id, payment_id, invoice_id, montant, moyen_paiement) VALUES (?, ?, ?, ?, ?)',
+        [id, paymentResult.insertId, invoiceResult.insertId, method.montant, method.moyen_paiement]
+      );
+      await conn.query(
+        `INSERT INTO financial_transactions
+           (module, type_flux, montant, moyen_paiement, reference_id, ref_flux_global, description, statut_sync, created_at)
+         VALUES ('BAR', 'ENTREE', ?, ?, ?, ?, ?, 'SYNCED', NOW())`,
+        [
+          method.montant,
+          method.moyen_paiement,
+          id,
+          `BAR-ORDER-${id}-INVOICE-${invoiceResult.insertId}`,
+          `Encaissement commande bar #${id} (${method.moyen_paiement})`,
+        ]
+      );
+      recordedPayments.push({
+        payment_id: paymentResult.insertId,
+        invoice_id: invoiceResult.insertId,
+        montant: method.montant,
+        moyen_paiement: method.moyen_paiement,
+      });
     }
+
+    await conn.query(
+      'UPDATE bar_orders SET statut = ?, moyen_paiement = ? WHERE id = ?',
+      ['ENCAISSEE', paymentMethod, id]
+    );
+    await conn.query("UPDATE bar_transactions SET statut = 'PAYEE' WHERE order_id = ?", [id]);
+
+    return {
+      id: Number(id),
+      statut: 'ENCAISSEE',
+      montant: payment.amount,
+      moyen_paiement: paymentMethod,
+      paiements: recordedPayments,
+      alreadyPaid: false,
+    };
+  });
+}
+
+async function updateBarOrderStatus(id, statut, moyenPaiement) {
+  await ensureBarOrderTables();
+  if (statut === 'ENCAISSEE') {
+    return processBarOrderPayment(id, undefined, moyenPaiement);
+  }
+
+  const allowedTransitions = {
+    EN_ATTENTE: 'EN_PREPARATION',
+    EN_PREPARATION: 'PRETE',
+    PRETE: 'SERVIE',
+  };
+  return withTransaction(async (conn) => {
+    const [orders] = await conn.query(
+      'SELECT id, statut FROM bar_orders WHERE id = ? FOR UPDATE',
+      [id]
+    );
+    if (!orders.length) return null;
+    if (allowedTransitions[orders[0].statut] !== statut) {
+      throw ApiError.badRequest('Transition de statut de commande invalide.');
+    }
+    await conn.query('UPDATE bar_orders SET statut = ? WHERE id = ?', [statut, id]);
     return { id: Number(id), statut };
   });
 }
@@ -534,6 +675,7 @@ module.exports = {
   createBarOrder,
   updateBarOrder,
   deleteBarOrder,
+  processBarOrderPayment,
   updateBarOrderStatus,
   closeAllBarOrders,
 };

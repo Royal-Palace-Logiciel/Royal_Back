@@ -9,6 +9,7 @@ const PDFDocument = require('pdfkit');
 const { getRestaurantReport, saveRestaurantReport } = require('../models/restaurantReport.model');
 const { getProductHistory } = require('../models/restaurantProductHistory.model');
 const conferenceRoom = require('../models/conferenceRoom.model');
+const { validateRestaurantPayment } = require('../utils/restaurantPaymentRules');
 
 // Simple HTML escaper for values interpolated into the invoice template
 function escapeHtml(input) {
@@ -857,11 +858,10 @@ async function cashierStatusHandler(req, res) {
 async function processPaymentHandler(req, res) {
   await resto.ensureRestaurantSchema();
   console.debug('[restaurant] processPaymentHandler body:', JSON.stringify(req.body));
-  let { order_id, montant, moyen_paiement, client_id } = req.body;
+  const { order_id, montant, moyen_paiement, modes_paiement, client_id } = req.body;
   if (!order_id) {
     throw ApiError.badRequest('order_id est requis');
   }
-  const paymentMethod = moyen_paiement || 'ESPECES';
 
   const result = await withTransaction(async (conn) => {
     const [[orderRow]] = await conn.query(
@@ -878,29 +878,85 @@ async function processPaymentHandler(req, res) {
       return { payment_id: existingPayment.id, montant: Number(existingPayment.montant || 0), alreadyPaid: true };
     }
 
-    const finalMontant = Number(montant || orderRow.montant_total || 0);
-    const finalClientId = client_id || orderRow.client_id || null;
-    if (finalMontant <= 0) {
-      throw ApiError.badRequest(`Le montant de la commande #${order_id} est invalide (${finalMontant})`);
+    let orderTotal = Number(orderRow.montant_total || 0);
+    if (!Number.isFinite(orderTotal) || orderTotal <= 0) {
+      const [[itemsTotal]] = await conn.query(
+        'SELECT COALESCE(SUM(quantite * prix_unitaire), 0) AS montant_total FROM order_items WHERE order_id = ?',
+        [order_id]
+      );
+      orderTotal = Number(itemsTotal?.montant_total || 0);
+    }
+    const requestedMethods = modes_paiement === undefined
+      ? [{ moyen_paiement: moyen_paiement || 'ESPECES', montant: montant ?? orderTotal }]
+      : modes_paiement;
+    let payment;
+    try {
+      payment = validateRestaurantPayment({ orderTotal, methods: requestedMethods });
+    } catch (error) {
+      throw ApiError.badRequest(error.message);
     }
 
-    const [paymentResult] = await conn.query(
-      'INSERT INTO payments (order_id, montant, moyen_paiement, client_id, date_paiement) VALUES (?, ?, ?, ?, NOW())',
-      [order_id, finalMontant, paymentMethod, finalClientId]
-    );
+    const finalClientId = client_id || orderRow.client_id || null;
+    const paymentMethod = payment.methods.length > 1
+      ? 'MULTI'
+      : payment.methods[0].moyen_paiement;
+    const recordedPayments = [];
+    for (const method of payment.methods) {
+      const [invoiceResult] = await conn.query(
+        'INSERT INTO invoices (client_id, montant_total, statut) VALUES (?, ?, ?)',
+        [finalClientId, method.montant, 'PAYEE']
+      );
+      await conn.query(
+        'INSERT INTO invoice_items (invoice_id, description, montant) VALUES (?, ?, ?)',
+        [invoiceResult.insertId, `Paiement commande restaurant #${order_id} - ${method.moyen_paiement}`, method.montant]
+      );
+      const [paymentResult] = await conn.query(
+        'INSERT INTO payments (order_id, invoice_id, montant, moyen_paiement, client_id, date_paiement, details) VALUES (?, ?, ?, ?, ?, NOW(), ?)',
+        [
+          order_id,
+          invoiceResult.insertId,
+          method.montant,
+          method.moyen_paiement,
+          finalClientId,
+          JSON.stringify({ modes_paiement: [method] }),
+        ]
+      );
+      recordedPayments.push({
+        payment_id: paymentResult.insertId,
+        invoice_id: invoiceResult.insertId,
+        montant: method.montant,
+        moyen_paiement: method.moyen_paiement,
+      });
+    }
     await conn.query('UPDATE orders SET statut = "PAYEE" WHERE id = ?', [order_id]);
 
     if (orderRow.table_id) {
       await conn.query('UPDATE tables_restaurant SET statut = "LIBRE" WHERE id = ?', [orderRow.table_id]);
     }
 
-    await conn.query(
-      `INSERT INTO financial_transactions
-         (client_id, module, type_flux, montant, reference_id, description, statut_sync, created_at)
-       VALUES (?, 'RESTAURANT', 'ENTREE', ?, ?, ?, 'SYNCED', NOW())`,
-      [finalClientId, finalMontant, order_id, `Paiement commande restaurant #${order_id}`]
-    );
-    return { payment_id: paymentResult.insertId, montant: finalMontant, alreadyPaid: false };
+    for (const method of payment.methods) {
+      await conn.query(
+        `INSERT INTO financial_transactions
+           (client_id, module, type_flux, montant, moyen_paiement, reference_id, description, statut_sync, created_at)
+         VALUES (?, 'RESTAURANT', 'ENTREE', ?, ?, ?, ?, 'SYNCED', NOW())`,
+        [
+          finalClientId,
+          method.montant,
+          method.moyen_paiement,
+          order_id,
+          `Paiement commande restaurant #${order_id}${payment.methods.length > 1 ? ` (${method.moyen_paiement})` : ''}`,
+        ]
+      );
+    }
+    return {
+      payment_id: recordedPayments[0].payment_id,
+      invoice_id: recordedPayments[0].invoice_id,
+      montant: payment.amount,
+      moyen_paiement: paymentMethod,
+      modes_paiement: payment.methods,
+      payments: recordedPayments,
+      alreadyPaid: false,
+    };
   });
 
   return created(res, result);
@@ -973,8 +1029,8 @@ async function historyTotalHandler(req, res) {
   );
 
   const [paymentRows] = await pool.query(
-    `SELECT p.id AS payment_id, p.date_paiement, p.montant, p.moyen_paiement,
-            o.id AS order_id, t.numero AS table_numero,
+    `SELECT p.id AS payment_id, p.invoice_id, p.date_paiement, p.montant, p.moyen_paiement, p.details,
+            o.id AS order_id, o.montant_total AS order_total, t.numero AS table_numero,
             oi.id AS item_id, oi.quantite, oi.prix_unitaire,
             pr.nom AS product_nom, c.nom AS category_nom
      FROM payments p
@@ -1012,12 +1068,21 @@ async function historyTotalHandler(req, res) {
   for (const row of paymentRows) {
     let payment = paymentById.get(row.payment_id);
     if (!payment) {
+      const details = typeof row.details === 'string' ? JSON.parse(row.details) : row.details;
+      const modesPaiement = Array.isArray(details?.modes_paiement)
+        ? details.modes_paiement
+        : (row.moyen_paiement && row.moyen_paiement !== 'MULTI'
+          ? [{ moyen_paiement: row.moyen_paiement, montant: Number(row.montant || 0) }]
+          : []);
       payment = {
         payment_id: row.payment_id,
+        invoice_id: row.invoice_id,
         order_id: row.order_id,
+        order_total: Number(row.order_total || 0),
         date_paiement: row.date_paiement,
         montant: Number(row.montant || 0),
         moyen_paiement: row.moyen_paiement,
+        modes_paiement: modesPaiement,
         table_numero: row.table_numero,
         items: [],
       };
