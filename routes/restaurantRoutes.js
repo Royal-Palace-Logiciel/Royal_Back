@@ -6,6 +6,10 @@ const stockCtrl = require('../controllers/stockController');
 const { requireAuth, requireRole } = require('../middlewares/auth');
 
 const router = express.Router();
+
+// Les opérations de salle, caisse et stock sont toutes réservées à une session
+// authentifiée. Les restrictions de rôle plus fines ci-dessous restent actives.
+router.use(requireAuth);
 router.get('/reports/hotel-breakfast', requireAuth, ctrl.getHotelBreakfastReportHandler);
 router.get('/conference/bookings', requireAuth, ctrl.listConferenceBookingsHandler);
 router.post('/conference/bookings', requireAuth, requireRole('admin', 'manager', 'caisse', 'caissier', 'receptioniste'), ctrl.createConferenceBookingHandler);

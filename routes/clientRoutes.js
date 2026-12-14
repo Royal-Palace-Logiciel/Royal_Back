@@ -2,8 +2,13 @@
 const express = require('express');
 const ctrl = require('../controllers/clientController');
 const { createCrudRouter } = require('./routeFactory');
+const { requireAuth } = require('../middlewares/auth');
 
 const router = express.Router();
+
+// Les fiches client et les données KYC ne doivent jamais être accessibles
+// depuis une requête anonyme.
+router.use(requireAuth);
 
 // Routes spécifiques AVANT les routes génériques /:id pour éviter les conflits
 router.get('/search', ctrl.searchClients);              // GET /api/clients/search?q=

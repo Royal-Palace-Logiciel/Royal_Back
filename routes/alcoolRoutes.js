@@ -1,8 +1,13 @@
 const express = require('express');
 const ctrl = require('../controllers/alcoolController');
 const { createCrudRouter } = require('./routeFactory');
+const { requireAuth } = require('../middlewares/auth');
 
 const router = express.Router();
+
+// Route legacy encore exposée sous /api/alcool et /api/alchool : elle doit au
+// minimum respecter le même prérequis de session que le module Bar.
+router.use(requireAuth);
 
 // Stock alcool
 router.get('/stock', ctrl.getBarStockHandler);
