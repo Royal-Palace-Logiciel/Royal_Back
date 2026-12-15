@@ -623,26 +623,76 @@ async function restaurantStockLocationsHandler(req, res) {
 }
 
 async function restaurantStockMovementsHandler(req, res) {
+  await stock.ensureStockSchema();
   const conditions = ["p.source_module = 'RESTAURANT'", "p.type_produit = 'MATIERE_PREMIERE'"];
   const values = [];
-  if (req.query.location_id) {
-    conditions.push('m.location_id = ?');
-    values.push(req.query.location_id);
+  const search = String(req.query.q || '').trim();
+  if (search) {
+    conditions.push('p.nom LIKE ?');
+    values.push(`%${search}%`);
   }
-  const [rows] = await pool.query(
-    `SELECT m.*, p.nom AS product_nom, p.unite, sl.nom AS location_nom
+  if (req.query.type) {
+    if (!['ENTREE', 'SORTIE'].includes(req.query.type)) {
+      throw ApiError.badRequest('type doit être ENTREE ou SORTIE');
+    }
+    conditions.push('m.type_mouvement = ?');
+    values.push(req.query.type);
+  }
+  if (req.query.location_id) {
+    const locationId = Number(req.query.location_id);
+    if (!Number.isInteger(locationId) || locationId <= 0) {
+      throw ApiError.badRequest('location_id invalide');
+    }
+    conditions.push('m.location_id = ?');
+    values.push(locationId);
+  }
+  const limit = Math.min(Math.max(Number(req.query.limit) || 100, 1), 500);
+  const offset = Math.max(Number(req.query.offset) || 0, 0);
+  const whereSql = `WHERE ${conditions.join(' AND ')}`;
+  const [[{ total }]] = await pool.query(
+    `SELECT COUNT(*) AS total
      FROM stock_movements m
      JOIN products p ON p.id = m.product_id
-     JOIN stock_locations sl ON sl.id = m.location_id
-     ${conditions.length ? `WHERE ${conditions.join(' AND ')}` : ''}
-     ORDER BY m.created_at DESC, m.id DESC LIMIT 100`,
+     ${whereSql}`,
     values
   );
-  return ok(res, rows);
+  const [rows] = await pool.query(
+    `SELECT movement_rows.*,
+            movement_rows.stock_after_calculated -
+              CASE
+                WHEN movement_rows.type_mouvement = 'SORTIE' THEN -movement_rows.quantite
+                ELSE movement_rows.quantite
+              END AS stock_before
+     FROM (
+       SELECT m.*, p.nom AS product_nom, p.unite, sl.nom AS location_nom,
+              u.nom AS user_nom,
+              COALESCE(
+                m.stock_after,
+                COALESCE(s.quantite, 0) - COALESCE((
+                  SELECT SUM(CASE WHEN newer.type_mouvement = 'SORTIE' THEN -newer.quantite ELSE newer.quantite END)
+                  FROM stock_movements newer
+                  WHERE newer.product_id = m.product_id
+                    AND newer.location_id = m.location_id
+                    AND (newer.created_at > m.created_at OR (newer.created_at = m.created_at AND newer.id > m.id))
+                ), 0)
+              ) AS stock_after_calculated
+       FROM stock_movements m
+       JOIN products p ON p.id = m.product_id
+       JOIN stock_locations sl ON sl.id = m.location_id
+       LEFT JOIN stocks s ON s.product_id = m.product_id AND s.location_id = m.location_id
+       LEFT JOIN users u ON u.id_admin = m.user_id
+       ${whereSql}
+     ) movement_rows
+     ORDER BY movement_rows.created_at DESC, movement_rows.id DESC
+     LIMIT ? OFFSET ?`,
+    [...values, limit, offset]
+  );
+  return ok(res, rows, { total: Number(total), limit, offset });
 }
 
 async function adjustRestaurantStockHandler(req, res) {
-  const { product_id, location_id, type_mouvement, quantite, source_module, reference_id } = req.body || {};
+  await stock.ensureStockSchema();
+  const { product_id, location_id, type_mouvement, quantite, source_module, reference_id, motif } = req.body || {};
   const quantity = Number(quantite);
   if (!product_id || !location_id || !['ENTREE', 'SORTIE'].includes(type_mouvement) || !Number.isFinite(quantity) || quantity <= 0) {
     throw ApiError.badRequest('product_id, location_id, type_mouvement et quantite positive sont requis');
@@ -653,8 +703,10 @@ async function adjustRestaurantStockHandler(req, res) {
     locationId: location_id,
     type: type_mouvement,
     quantite: quantity,
-    sourceModule: source_module || 'MANUEL',
+    sourceModule: source_module || 'INVENTAIRE',
     referenceId: reference_id,
+    motif: String(motif || (type_mouvement === 'ENTREE' ? 'Approvisionnement manuel' : 'Sortie manuelle')).trim().slice(0, 255),
+    userId: req.user?.id_admin || req.user?.id,
   });
   const [rows] = await pool.query(
     'SELECT quantite FROM stocks WHERE product_id = ? AND location_id = ?',
@@ -664,6 +716,7 @@ async function adjustRestaurantStockHandler(req, res) {
 }
 
 async function removeRestaurantStockHandler(req, res) {
+  await stock.ensureStockSchema();
   const { id } = req.query || {};
   const productId = req.query && req.query.product_id ? Number(req.query.product_id) : null;
   const locationId = req.query && req.query.location_id ? Number(req.query.location_id) : null;
@@ -672,13 +725,27 @@ async function removeRestaurantStockHandler(req, res) {
     throw ApiError.badRequest('id ou product_id+location_id requis');
   }
 
-  const where = id ? 'id = ?' : 'product_id = ? AND location_id = ?';
-  const params = id ? [id] : [productId, locationId];
+  await withTransaction(async (conn) => {
+    const where = id ? 'id = ?' : 'product_id = ? AND location_id = ?';
+    const params = id ? [id] : [productId, locationId];
+    const [[stockRow]] = await conn.query(`SELECT * FROM stocks WHERE ${where} FOR UPDATE`, params);
+    if (!stockRow) throw ApiError.notFound('Ligne de stock introuvable');
 
-  const [result] = await pool.query(`DELETE FROM stocks WHERE ${where}`, params);
-  if (result.affectedRows === 0) {
-    throw ApiError.notFound('Ligne de stock introuvable');
-  }
+    const remaining = Number(stockRow.quantite || 0);
+    if (remaining > 0) {
+      await stock.recordMovement({
+        productId: stockRow.product_id,
+        locationId: stockRow.location_id,
+        type: 'SORTIE',
+        quantite: remaining,
+        sourceModule: 'INVENTAIRE',
+        motif: 'Suppression de la ligne de stock',
+        userId: req.user?.id_admin || req.user?.id,
+        conn,
+      });
+    }
+    await conn.query('DELETE FROM stocks WHERE id = ?', [stockRow.id]);
+  });
 
   return noContent(res);
 }
@@ -720,6 +787,7 @@ async function getRestaurantPurchaseByIdHandler(req, res) {
 }
 
 async function createRestaurantPurchaseHandler(req, res) {
+  await stock.ensureStockSchema();
   const { supplier_id, items } = req.body || {};
   if (!supplier_id || !Array.isArray(items) || !items.length) {
     throw ApiError.badRequest('supplier_id et au moins une ligne d’achat sont requis');
@@ -731,6 +799,7 @@ async function createRestaurantPurchaseHandler(req, res) {
   }
 
   const purchase = await withTransaction(async (conn) => {
+    const [[supplier]] = await conn.query('SELECT nom FROM suppliers WHERE id = ? LIMIT 1', [supplier_id]);
     const total = items.reduce((sum, item) => sum + Number(item.quantite) * Number(item.prix_unitaire), 0);
     const [result] = await conn.query(
       "INSERT INTO purchases (supplier_id, montant_total, statut) VALUES (?, ?, 'RECU')",
@@ -744,20 +813,17 @@ async function createRestaurantPurchaseHandler(req, res) {
         'INSERT INTO purchase_items (purchase_id, product_id, quantite, prix_unitaire) VALUES (?, ?, ?, ?)',
         [purchaseId, item.product_id, quantity, Number(item.prix_unitaire)]
       );
-      const [stocks] = await conn.query(
-        'SELECT id FROM stocks WHERE product_id = ? AND location_id = ? FOR UPDATE',
-        [item.product_id, item.location_id]
-      );
-      if (stocks.length) {
-        await conn.query('UPDATE stocks SET quantite = quantite + ? WHERE id = ?', [quantity, stocks[0].id]);
-      } else {
-        await conn.query('INSERT INTO stocks (product_id, location_id, quantite) VALUES (?, ?, ?)', [item.product_id, item.location_id, quantity]);
-      }
-      await conn.query(
-        `INSERT INTO stock_movements (product_id, location_id, type_mouvement, quantite, source_module, reference_id, created_at)
-         VALUES (?, ?, 'ENTREE', ?, 'ACHAT', ?, NOW())`,
-        [item.product_id, item.location_id, quantity, purchaseId]
-      );
+      await stock.recordMovement({
+        productId: item.product_id,
+        locationId: item.location_id,
+        type: 'ENTREE',
+        quantite: quantity,
+        sourceModule: 'ACHAT',
+        referenceId: purchaseId,
+        motif: `Approvisionnement par achat #${purchaseId}${supplier?.nom ? ` auprès de ${supplier.nom}` : ''}`,
+        userId: req.user?.id_admin || req.user?.id,
+        conn,
+      });
     }
 
     if (total > 0) {
@@ -1030,15 +1096,18 @@ async function historyTotalHandler(req, res) {
 
   const [paymentRows] = await pool.query(
     `SELECT p.id AS payment_id, p.invoice_id, p.date_paiement, p.montant, p.moyen_paiement, p.details,
-            o.id AS order_id, o.montant_total AS order_total, t.numero AS table_numero,
+            o.id AS order_id, o.montant_total AS order_total, o.created_at AS order_date,
+            o.client_id, c.nom AS client_nom, c.prenom AS client_prenom,
+            o.location_type, o.special_person_name, o.notes, t.numero AS table_numero,
             oi.id AS item_id, oi.quantite, oi.prix_unitaire,
-            pr.nom AS product_nom, c.nom AS category_nom
+            pr.nom AS product_nom, cat.nom AS category_nom
      FROM payments p
      INNER JOIN orders o ON o.id = p.order_id
      LEFT JOIN tables_restaurant t ON t.id = o.table_id
+     LEFT JOIN clients c ON c.id = o.client_id
      LEFT JOIN order_items oi ON oi.order_id = o.id
      LEFT JOIN products pr ON pr.id = oi.product_id
-     LEFT JOIN categories c ON c.id = pr.category_id
+     LEFT JOIN categories cat ON cat.id = pr.category_id
      WHERE o.source_module = 'RESTAURANT'
        AND p.date_paiement >= ?
        AND p.date_paiement < DATE_ADD(?, INTERVAL 1 DAY)
@@ -1079,6 +1148,13 @@ async function historyTotalHandler(req, res) {
         invoice_id: row.invoice_id,
         order_id: row.order_id,
         order_total: Number(row.order_total || 0),
+        order_date: row.order_date,
+        client_id: row.client_id,
+        client_nom: row.client_nom,
+        client_prenom: row.client_prenom,
+        location_type: row.location_type,
+        special_person_name: row.special_person_name,
+        notes: row.notes,
         date_paiement: row.date_paiement,
         montant: Number(row.montant || 0),
         moyen_paiement: row.moyen_paiement,
