@@ -1096,15 +1096,18 @@ async function historyTotalHandler(req, res) {
 
   const [paymentRows] = await pool.query(
     `SELECT p.id AS payment_id, p.invoice_id, p.date_paiement, p.montant, p.moyen_paiement, p.details,
-            o.id AS order_id, o.montant_total AS order_total, t.numero AS table_numero,
+            o.id AS order_id, o.montant_total AS order_total, o.created_at AS order_date,
+            o.client_id, c.nom AS client_nom, c.prenom AS client_prenom,
+            o.location_type, o.special_person_name, o.notes, t.numero AS table_numero,
             oi.id AS item_id, oi.quantite, oi.prix_unitaire,
-            pr.nom AS product_nom, c.nom AS category_nom
+            pr.nom AS product_nom, cat.nom AS category_nom
      FROM payments p
      INNER JOIN orders o ON o.id = p.order_id
      LEFT JOIN tables_restaurant t ON t.id = o.table_id
+     LEFT JOIN clients c ON c.id = o.client_id
      LEFT JOIN order_items oi ON oi.order_id = o.id
      LEFT JOIN products pr ON pr.id = oi.product_id
-     LEFT JOIN categories c ON c.id = pr.category_id
+     LEFT JOIN categories cat ON cat.id = pr.category_id
      WHERE o.source_module = 'RESTAURANT'
        AND p.date_paiement >= ?
        AND p.date_paiement < DATE_ADD(?, INTERVAL 1 DAY)
@@ -1145,6 +1148,13 @@ async function historyTotalHandler(req, res) {
         invoice_id: row.invoice_id,
         order_id: row.order_id,
         order_total: Number(row.order_total || 0),
+        order_date: row.order_date,
+        client_id: row.client_id,
+        client_nom: row.client_nom,
+        client_prenom: row.client_prenom,
+        location_type: row.location_type,
+        special_person_name: row.special_person_name,
+        notes: row.notes,
         date_paiement: row.date_paiement,
         montant: Number(row.montant || 0),
         moyen_paiement: row.moyen_paiement,
