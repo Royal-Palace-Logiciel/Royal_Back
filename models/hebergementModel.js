@@ -134,7 +134,10 @@ async function hasReservationModificationTable() {
   return reservationModificationTableExists;
 }
 
-async function findReservationWithDetails(id) {
+async function findReservationWithDetails(id, includeClientContact = false) {
+  const clientContactColumns = includeClientContact
+    ? 'c.telephone AS client_telephone, c.email AS client_email, c.adresse AS client_adresse,'
+    : '';
   // Check if tracking columns exist
   const [trackingColumns] = await pool.query(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reservations' AND COLUMN_NAME IN ('created_by', 'modified_by')"
@@ -144,7 +147,7 @@ async function findReservationWithDetails(id) {
   let query, params;
   if (hasTracking) {
     query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client,
-            c.telephone AS client_telephone, c.email AS client_email, c.adresse AS client_adresse, room.numero AS room_numero,
+            ${clientContactColumns} room.numero AS room_numero,
             COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
             COALESCE(company.nif, tour_operator.nif) AS client_nif,
             COALESCE(company.stat, tour_operator.stat) AS client_stat,
@@ -172,7 +175,7 @@ async function findReservationWithDetails(id) {
     params = [id];
   } else {
     query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client,
-            c.telephone AS client_telephone, c.email AS client_email, c.adresse AS client_adresse, room.numero AS room_numero,
+            ${clientContactColumns} room.numero AS room_numero,
             COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
             COALESCE(company.nif, tour_operator.nif) AS client_nif,
             COALESCE(company.stat, tour_operator.stat) AS client_stat,
@@ -307,7 +310,9 @@ async function findReservationsWithUserDetails(options = {}) {
   return rows;
 }
 
-Reservations.findById = findReservationWithDetails;
+Reservations.findById = function (id) {
+  return findReservationWithDetails(id, true);
+};
 Reservations.create = async function (data) {
   const row = await reservationsCreate.call(this, data);
   return findReservationWithDetails(row.id);
