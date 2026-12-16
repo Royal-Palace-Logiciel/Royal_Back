@@ -2,9 +2,12 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const db = require('../config/db');
 const restaurantModel = require('../models/restaurantModel');
+const productHistoryModel = require('../models/restaurantProductHistory.model');
 
 const originalQuery = db.pool.query;
 const originalEnsureRestaurantSchema = restaurantModel.ensureRestaurantSchema;
+const originalGetProductHistory = productHistoryModel.getProductHistory;
+let productHistoryFilters;
 
 db.pool.query = async (sql) => {
   const normalized = sql.replace(/\s+/g, ' ').trim();
@@ -41,11 +44,22 @@ db.pool.query = async (sql) => {
   throw new Error(`Unexpected SQL in restaurant sales report test: ${normalized}`);
 };
 restaurantModel.ensureRestaurantSchema = async () => {};
-const { historyTotalHandler } = require('../controllers/restaurantController');
+productHistoryModel.getProductHistory = async (filters) => {
+  productHistoryFilters = filters;
+  return [{
+    date_vente: '2026-08-03',
+    product_id: 12,
+    produit: 'Jus',
+    categorie: 'Boissons',
+    quantite_totale: 4,
+  }];
+};
+const { historyTotalHandler, restaurantSalesQuantitiesHandler } = require('../controllers/restaurantController');
 
 test.after(() => {
   db.pool.query = originalQuery;
   restaurantModel.ensureRestaurantSchema = originalEnsureRestaurantSchema;
+  productHistoryModel.getProductHistory = originalGetProductHistory;
 });
 
 test('sales history includes invoice, order date, customer and item category details', async () => {
@@ -67,4 +81,19 @@ test('sales history includes invoice, order date, customer and item category det
   assert.equal(payment.client_prenom, 'Miora');
   assert.equal(payment.notes, 'Sans piment');
   assert.equal(payment.items[0].category_nom, 'Boissons');
+});
+
+test('monthly sales quantities use paid product history for the selected year', async () => {
+  const response = {
+    statusCode: null,
+    body: null,
+    status(statusCode) { this.statusCode = statusCode; return this; },
+    json(body) { this.body = body; return this; },
+  };
+
+  await restaurantSalesQuantitiesHandler({ query: { year: '2026' } }, response);
+
+  assert.equal(response.statusCode, 200);
+  assert.deepEqual(productHistoryFilters, { dateFrom: '2026-01-01', dateTo: '2026-12-31' });
+  assert.equal(response.body.data[0].quantite_totale, 4);
 });

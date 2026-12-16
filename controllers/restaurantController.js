@@ -89,6 +89,16 @@ async function getProductHistoryHandler(req, res) {
   return ok(res, history);
 }
 
+async function restaurantSalesQuantitiesHandler(req, res) {
+  const year = Number(req.query.year);
+  if (!Number.isInteger(year) || year < 2000 || year > new Date().getFullYear()) {
+    throw ApiError.badRequest('Une année valide est requise');
+  }
+  await resto.ensureRestaurantSchema();
+  const sales = await getProductHistory({ dateFrom: `${year}-01-01`, dateTo: `${year}-12-31` });
+  return ok(res, sales);
+}
+
 const orderItemsCrud = createCrudController(resto.OrderItems, { filterable: ['order_id', 'product_id'] });
 // Recipes removed: feature deprecated
 const cashiersCrud = createCrudController(resto.RestaurantCashiers, { filterable: ['statut'] });
@@ -1235,6 +1245,6 @@ module.exports = {
   adjustRestaurantStockHandler, removeRestaurantStockHandler,
   getRestaurantPurchasesHandler, getRestaurantPurchaseByIdHandler,
   listRestaurantPurchasesHandler, restaurantPurchaseDetailHandler, createRestaurantPurchaseHandler,
-  menuHandler, updateOrderStatusHandler, historyTotalHandler, openCashierHandler, closeCashierHandler,
+  menuHandler, updateOrderStatusHandler, historyTotalHandler, restaurantSalesQuantitiesHandler, openCashierHandler, closeCashierHandler,
   cashierStatusHandler, processPaymentHandler, billToRoomHandler, statsHandler,
 };

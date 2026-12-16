@@ -56,6 +56,7 @@ router.post('/orders', serviceRoles, ctrl.createOrderHandler);
 router.post('/orders/close-all', cashierRoles, ctrl.closeAllRestaurantOrdersHandler);
 router.get('/orders/in-progress', ctrl.ordersInProgressHandler);
 router.get('/orders/history-total', ctrl.historyTotalHandler);
+router.get('/orders/sales-quantities', cashierRoles, ctrl.restaurantSalesQuantitiesHandler);
 router.get('/orders/:id/invoice', ctrl.orderInvoiceHandler);
 router.get('/orders/:id/invoice.pdf', ctrl.orderInvoicePdfHandler);
 router.get('/orders/:id/detail', ctrl.orderDetailHandler);
