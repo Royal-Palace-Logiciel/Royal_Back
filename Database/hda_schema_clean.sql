@@ -793,6 +793,7 @@ CREATE TABLE `reservations` (
   `formule_repas` varchar(32) NOT NULL DEFAULT 'SANS_PENSION',
   `pdj_article_nom` varchar(150) DEFAULT NULL,
   `pdj_tarif` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+  `decoration_type` varchar(32) DEFAULT NULL,
   `lit_bebe` tinyint(1) NOT NULL DEFAULT 0,
   `montant_total` bigint(20) DEFAULT NULL,
   `moyen_paiement` varchar(30) DEFAULT NULL,
