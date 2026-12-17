@@ -636,6 +636,7 @@ async function createReservationPaymentHandler(req, res) {
     const result = await heb.createReservationPayment(req.params.id, {
       amount: req.body?.montant,
       methods: req.body?.modes_paiement,
+      bankAccount: req.body?.compte_bancaire,
       idempotencyKey: req.body?.idempotency_key,
       createdBy: req.user?.id_admin || req.user?.id,
       canAuthorizeFree,

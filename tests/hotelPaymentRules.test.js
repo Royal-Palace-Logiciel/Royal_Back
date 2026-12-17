@@ -48,6 +48,44 @@ test('paiement partiel réparti entre plusieurs modes', () => {
   assert.equal(payment.remainingDue, 75000);
 });
 
+test('un virement exige et conserve le compte bancaire effectivement crédité', () => {
+  for (const bankAccount of ['BMOI_PRINCIPAL', 'BMOI_SOUS_COMPTE', 'BMOI_RESTO', 'BNI_PRINCIPAL', 'BNI_SOUS_COMPTE']) {
+    const payment = validateHotelPayment({
+      amount: 100000,
+      balanceDue: 200000,
+      methods: [mode('VIREMENT', 100000)],
+      bankAccount,
+    });
+    assert.equal(payment.bankAccount, bankAccount);
+  }
+});
+
+test('un virement sans compte ou avec un compte inconnu est refusé', () => {
+  for (const bankAccount of [null, 'AUTRE_COMPTE']) {
+    assert.throws(
+      () => validateHotelPayment({
+        amount: 100000,
+        balanceDue: 200000,
+        methods: [mode('VIREMENT', 100000)],
+        bankAccount,
+      }),
+      /compte bancaire effectivement crédité/i
+    );
+  }
+});
+
+test('un compte bancaire est refusé si aucun virement ne figure dans les modes', () => {
+  assert.throws(
+    () => validateHotelPayment({
+      amount: 100000,
+      balanceDue: 200000,
+      methods: [mode('ESPECES', 100000)],
+      bankAccount: 'BNI_PRINCIPAL',
+    }),
+    /ne peut être indiqué que pour un virement/i
+  );
+});
+
 // 5. Encaissement du solde lors d’une opération ultérieure.
 test('un encaissement ultérieur solde le reliquat sans perdre le statut précédent', () => {
   const first = validateHotelPayment({ amount: 150000, balanceDue: 200000, methods: [mode('ESPECES', 100000), mode('MVOLA', 50000)] });
@@ -180,7 +218,8 @@ test('deux confirmations concurrentes de la même opération ne créent qu’un 
   };
   const request = {
     amount: 200,
-    methods: [mode('ESPECES', 200)],
+    methods: [mode('VIREMENT', 200)],
+    bankAccount: 'BNI_PRINCIPAL',
     idempotencyKey: 'double-click-key',
     createdBy: 7,
   };
@@ -190,6 +229,7 @@ test('deux confirmations concurrentes de la même opération ne créent qu’un 
   ]);
 
   assert.equal(state.payments.length, 1);
+  assert.equal(JSON.parse(state.payments[0].details).compte_bancaire, 'BNI_PRINCIPAL');
   assert.equal(state.transactions.length, 1);
   assert.equal([first, second].filter((result) => result.duplicate).length, 1);
   assert.equal(state.reservation.montant_paye, 200);

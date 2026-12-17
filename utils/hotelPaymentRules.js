@@ -1,11 +1,18 @@
 const PAYMENT_METHODS = new Set([
   'ESPECES', 'TPE', 'MVOLA', 'ORANGE_MONEY', 'CARTE', 'VIREMENT', 'CREDIT', 'GRATUIT',
 ]);
+const HOTEL_BANK_ACCOUNTS = new Set([
+  'BMOI_PRINCIPAL',
+  'BMOI_SOUS_COMPTE',
+  'BMOI_RESTO',
+  'BNI_PRINCIPAL',
+  'BNI_SOUS_COMPTE',
+]);
 
 const roundMoney = (value) => Math.round((Number(value) + Number.EPSILON) * 100) / 100;
 const toCents = (value) => Math.round(roundMoney(value) * 100);
 
-function validateHotelPayment({ amount, balanceDue, currentCredit = 0, methods, canAuthorizeFree = false }) {
+function validateHotelPayment({ amount, balanceDue, currentCredit = 0, methods, canAuthorizeFree = false, bankAccount = null }) {
   const targetCents = toCents(amount);
   const dueCents = toCents(balanceDue);
   if (!Number.isFinite(Number(amount)) || targetCents <= 0) {
@@ -36,6 +43,14 @@ function validateHotelPayment({ amount, balanceDue, currentCredit = 0, methods, 
     }
     return { moyen_paiement: method, montant: methodCents / 100, cents: methodCents };
   });
+  const includesBankTransfer = normalizedMethods.some((item) => item.moyen_paiement === 'VIREMENT');
+  const normalizedBankAccount = bankAccount == null ? null : String(bankAccount).trim().toUpperCase();
+  if (includesBankTransfer && !HOTEL_BANK_ACCOUNTS.has(normalizedBankAccount)) {
+    throw new Error('Sélectionnez le compte bancaire effectivement crédité par le virement.');
+  }
+  if (!includesBankTransfer && normalizedBankAccount) {
+    throw new Error('Un compte bancaire ne peut être indiqué que pour un virement.');
+  }
 
   const allocatedCents = normalizedMethods.reduce((sum, item) => sum + item.cents, 0);
   if (allocatedCents !== targetCents) {
@@ -63,6 +78,7 @@ function validateHotelPayment({ amount, balanceDue, currentCredit = 0, methods, 
   return {
     amount: targetCents / 100,
     methods: normalizedMethods.map(({ moyen_paiement, montant }) => ({ moyen_paiement, montant })),
+    bankAccount: normalizedBankAccount,
     amountCollected: cashCents / 100,
     amountFree: freeCents / 100,
     amountCredit: newCreditCents / 100,
@@ -91,4 +107,4 @@ function isIdempotentReplay(details, requestHash) {
   return true;
 }
 
-module.exports = { PAYMENT_METHODS, roundMoney, validateHotelPayment, getHotelPaymentStatus, isIdempotentReplay };
+module.exports = { PAYMENT_METHODS, HOTEL_BANK_ACCOUNTS, roundMoney, validateHotelPayment, getHotelPaymentStatus, isIdempotentReplay };

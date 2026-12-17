@@ -319,7 +319,7 @@ Reservations.create = async function (data) {
 };
 Reservations.update = async function (id, data, modifiedBy = null) {
   const [currentRows] = await pool.query(
-    `SELECT r.room_id, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
+    `SELECT r.room_id, room.numero AS room_number, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
             rt.nom AS room_type_name
      FROM reservations r LEFT JOIN rooms room ON room.id = r.room_id
      LEFT JOIN room_types rt ON rt.id = room.room_type_id WHERE r.id = ? LIMIT 1`,
@@ -328,6 +328,8 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   const reservationBefore = currentRows[0];
   if (!reservationBefore) throw ApiError.notFound('Réservation introuvable');
   const snapshotValues = (record) => ({
+    room_id: Number(record.room_id),
+    room_number: record.room_number || '',
     pax: Number(record.pax || 0),
     room_type: record.room_type_name || 'Standard',
     date_arrivee: String(record.date_arrivee).slice(0, 10),
@@ -398,7 +400,7 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   await reservationsCrudUpdate.call(this, id, updateData);
   if (await hasReservationModificationTable()) {
     const [afterRows] = await pool.query(
-      `SELECT r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
+      `SELECT r.room_id, room.numero AS room_number, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
               rt.nom AS room_type_name
        FROM reservations r LEFT JOIN rooms room ON room.id = r.room_id
        LEFT JOIN room_types rt ON rt.id = room.room_type_id WHERE r.id = ? LIMIT 1`,
@@ -743,12 +745,14 @@ async function validateReservationDiscount(id, validatedBy) {
 }
 
 async function applyReservationPaymentTransaction(conn, reservationId, {
-  amount, methods, idempotencyKey, createdBy = null, canAuthorizeFree = false,
+  amount, methods, bankAccount = null, idempotencyKey, createdBy = null, canAuthorizeFree = false,
 } = {}) {
   const key = String(idempotencyKey || '').trim();
   if (!key || key.length > 80) throw new Error('Une clé d’idempotence valide est requise.');
+  const requestPayload = { amount: roundMoney(amount), methods };
+  if (bankAccount != null) requestPayload.bankAccount = bankAccount;
   const requestHash = crypto.createHash('sha256')
-    .update(JSON.stringify({ amount: roundMoney(amount), methods }))
+    .update(JSON.stringify(requestPayload))
     .digest('hex');
 
     const [[reservation]] = await conn.query(
@@ -785,6 +789,7 @@ async function applyReservationPaymentTransaction(conn, reservationId, {
       currentCredit: Number(reservation.montant_credit || 0),
       methods,
       canAuthorizeFree,
+      bankAccount,
     });
 
     let extras = [];
@@ -813,6 +818,7 @@ async function applyReservationPaymentTransaction(conn, reservationId, {
       laundry_price: reservation.laundry_included ? Number(reservation.laundry_price || 0) : 0,
       services_extras: extras,
       modes_paiement: methodsForStorage,
+      compte_bancaire: payment.bankAccount,
       montant_cible: payment.amount,
       request_hash: requestHash,
       statut_paiement_apres_operation: paymentStatus,
