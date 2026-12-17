@@ -703,7 +703,7 @@ CREATE TABLE `products` (
   `prix_achat` bigint(20) DEFAULT NULL,
   `prix_vente` bigint(20) DEFAULT NULL,
   `actif` tinyint(1) DEFAULT 1,
-  `type_produit` enum('MATIERE_PREMIERE','PRODUIT_FINI','CONSOMMABLE','SERVICE') DEFAULT 'MATIERE_PREMIERE',
+  `type_produit` enum('MATIERE_PREMIERE','PRODUIT_FINI','CONSOMMABLE','SERVICE','MATERIEL') DEFAULT 'MATIERE_PREMIERE',
   `source_module` varchar(30) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
@@ -776,6 +776,41 @@ CREATE TABLE `recipe_items` (
   `quantite` decimal(15,3) DEFAULT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
+CREATE TABLE `restaurant_product_accompaniments` (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `product_id` bigint(20) UNSIGNED NOT NULL,
+  `stock_product_id` bigint(20) UNSIGNED DEFAULT NULL,
+  `nom` varchar(120) NOT NULL,
+  `quantite_par_plat` decimal(15,2) NOT NULL DEFAULT 1.00,
+  `sort_order` int(11) NOT NULL DEFAULT 0,
+  PRIMARY KEY (`id`),
+  KEY `idx_restaurant_accompaniments_product` (`product_id`),
+  KEY `idx_restaurant_accompaniments_stock_product` (`stock_product_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `restaurant_order_supplements` (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_id` bigint(20) UNSIGNED NOT NULL,
+  `stock_product_id` bigint(20) UNSIGNED DEFAULT NULL,
+  `nom` varchar(120) NOT NULL,
+  `quantite` decimal(15,2) NOT NULL,
+  `prix_unitaire` decimal(15,2) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_restaurant_order_supplements_order` (`order_id`),
+  KEY `idx_restaurant_order_supplements_stock_product` (`stock_product_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
+CREATE TABLE `restaurant_order_item_supplements` (
+  `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
+  `order_item_id` bigint(20) UNSIGNED NOT NULL,
+  `option_id` bigint(20) UNSIGNED NOT NULL,
+  `nom` varchar(120) NOT NULL,
+  `quantite` decimal(15,2) NOT NULL DEFAULT 1,
+  `prix_unitaire` decimal(15,2) NOT NULL,
+  PRIMARY KEY (`id`),
+  KEY `idx_restaurant_order_item_supplements_item` (`order_item_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+
 -- --------------------------------------------------------
 
 --
@@ -793,6 +828,7 @@ CREATE TABLE `reservations` (
   `formule_repas` varchar(32) NOT NULL DEFAULT 'SANS_PENSION',
   `pdj_article_nom` varchar(150) DEFAULT NULL,
   `pdj_tarif` bigint(20) UNSIGNED NOT NULL DEFAULT 0,
+  `decoration_type` varchar(32) DEFAULT NULL,
   `lit_bebe` tinyint(1) NOT NULL DEFAULT 0,
   `montant_total` bigint(20) DEFAULT NULL,
   `moyen_paiement` varchar(30) DEFAULT NULL,

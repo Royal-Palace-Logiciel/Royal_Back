@@ -59,6 +59,7 @@ router.use('/sessions', managementRoles, createCrudRouter(ctrl.sessionsCrud));
 
 // Commandes bar
 router.get('/history', adminOnly, ctrl.listBarHistoryHandler);
+router.get('/sales-history', cashierRoles, ctrl.listBarHistoryHandler);
 router.get('/reports/:date', ctrl.getBarReportHandler);
 router.post('/reports', orderRoles, ctrl.saveBarReportHandler);
 

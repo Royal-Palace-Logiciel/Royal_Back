@@ -113,7 +113,7 @@ const RoomStatusHistory = createCrudModel({
 
 const Reservations = createCrudModel({
   table: 'reservations', pk: 'id',
-  fields: ['client_id', 'room_id', 'pax', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'lit_bebe', 'lit_supplementaire', 'is_danger', 'observation', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
+  fields: ['client_id', 'room_id', 'pax', 'date_arrivee', 'date_depart', 'reservation_group_id', 'pdj_inclus', 'formule_repas', 'pdj_article_nom', 'pdj_tarif', 'decoration_type', 'lit_bebe', 'lit_supplementaire', 'is_danger', 'observation', 'moyen_paiement', 'montant_brut', 'remise_pourcentage', 'montant_remise', 'remise_validee_par', 'remise_validee_at', 'montant_total', 'statut', 'type_reservation', 'tarif_category', 'laundry_included', 'laundry_price', 'manual_price', 'services_extras', 'services_extras_total', 'created_by', 'modified_by', 'created_at', 'updated_at'],
   sortable: ['id', 'date_arrivee', 'date_depart', 'statut', 'created_at', 'updated_at'],
 });
 
@@ -134,7 +134,10 @@ async function hasReservationModificationTable() {
   return reservationModificationTableExists;
 }
 
-async function findReservationWithDetails(id) {
+async function findReservationWithDetails(id, includeClientContact = false) {
+  const clientContactColumns = includeClientContact
+    ? 'c.telephone AS client_telephone, c.email AS client_email, c.adresse AS client_adresse,'
+    : '';
   // Check if tracking columns exist
   const [trackingColumns] = await pool.query(
     "SELECT COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'reservations' AND COLUMN_NAME IN ('created_by', 'modified_by')"
@@ -143,7 +146,8 @@ async function findReservationWithDetails(id) {
 
   let query, params;
   if (hasTracking) {
-    query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client, room.numero AS room_numero,
+    query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client,
+            ${clientContactColumns} room.numero AS room_numero,
             COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
             COALESCE(company.nif, tour_operator.nif) AS client_nif,
             COALESCE(company.stat, tour_operator.stat) AS client_stat,
@@ -170,7 +174,8 @@ async function findReservationWithDetails(id) {
      WHERE r.id = ? LIMIT 1`;
     params = [id];
   } else {
-    query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client, room.numero AS room_numero,
+    query = `SELECT r.*, c.nom AS client_nom, c.prenom AS client_prenom, c.type_client AS client_type_client,
+            ${clientContactColumns} room.numero AS room_numero,
             COALESCE(company.nom_societe, tour_operator.nom_societe) AS client_nom_societe,
             COALESCE(company.nif, tour_operator.nif) AS client_nif,
             COALESCE(company.stat, tour_operator.stat) AS client_stat,
@@ -305,14 +310,16 @@ async function findReservationsWithUserDetails(options = {}) {
   return rows;
 }
 
-Reservations.findById = findReservationWithDetails;
+Reservations.findById = function (id) {
+  return findReservationWithDetails(id, true);
+};
 Reservations.create = async function (data) {
   const row = await reservationsCreate.call(this, data);
   return findReservationWithDetails(row.id);
 };
 Reservations.update = async function (id, data, modifiedBy = null) {
   const [currentRows] = await pool.query(
-    `SELECT r.room_id, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
+    `SELECT r.room_id, room.numero AS room_number, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
             rt.nom AS room_type_name
      FROM reservations r LEFT JOIN rooms room ON room.id = r.room_id
      LEFT JOIN room_types rt ON rt.id = room.room_type_id WHERE r.id = ? LIMIT 1`,
@@ -321,6 +328,8 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   const reservationBefore = currentRows[0];
   if (!reservationBefore) throw ApiError.notFound('Réservation introuvable');
   const snapshotValues = (record) => ({
+    room_id: Number(record.room_id),
+    room_number: record.room_number || '',
     pax: Number(record.pax || 0),
     room_type: record.room_type_name || 'Standard',
     date_arrivee: String(record.date_arrivee).slice(0, 10),
@@ -391,7 +400,7 @@ Reservations.update = async function (id, data, modifiedBy = null) {
   await reservationsCrudUpdate.call(this, id, updateData);
   if (await hasReservationModificationTable()) {
     const [afterRows] = await pool.query(
-      `SELECT r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
+      `SELECT r.room_id, room.numero AS room_number, r.pax, r.date_arrivee, r.date_depart, r.formule_repas, r.pdj_inclus,
               rt.nom AS room_type_name
        FROM reservations r LEFT JOIN rooms room ON room.id = r.room_id
        LEFT JOIN room_types rt ON rt.id = room.room_type_id WHERE r.id = ? LIMIT 1`,
@@ -658,7 +667,7 @@ async function isRoomAvailable(roomId, dateArrivee, dateDepart, excludeReservati
 }
 
 // Crée une réservation + ses accompagnants dans une transaction
-async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, litBebe = false, litSupplementaire = false, isDanger = false, observation = null, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
+async function createReservationWithGuests({ clientId, roomId, reservationGroupId = null, dateArrivee, dateDepart, pdjInclus = false, formuleRepas = 'SANS_PENSION', pdjArticleNom = null, pdjTarif = 0, decorationType = null, litBebe = false, litSupplementaire = false, isDanger = false, observation = null, montantTotal, montantBrut, remisePourcentage, montantRemise, statut, guests = [], occupants = [], typeReservation = 'BOOKING', origineReservation = 'DESK', tarifCategory = 'PUBLIC', laundryIncluded = false, laundryPrice = 0, manualPrice = 0, createdBy = null, servicesExtras = null, servicesExtrasTotal = 0 }) {
   return withTransaction(async (conn) => {
     // Utilise le statut envoyé par le contrôleur ou 'EN_COURS' par défaut
     const statusValue = statut || 'EN_COURS';
@@ -671,13 +680,13 @@ async function createReservationWithGuests({ clientId, roomId, reservationGroupI
 
     let query, params;
     if (hasCreatedBy) {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, is_danger, observation, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), Boolean(isDanger), observation, montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, decoration_type, lit_bebe, lit_supplementaire, is_danger, observation, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, origine_reservation, tarif_category, laundry_included, laundry_price, manual_price, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, decorationType, Boolean(litBebe), Boolean(litSupplementaire), Boolean(isDanger), observation, montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, origineReservation, tarifCategory, Boolean(laundryIncluded), laundryPrice, manualPrice, createdBy];
     } else {
-      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, lit_bebe, lit_supplementaire, is_danger, observation, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, Boolean(litBebe), Boolean(litSupplementaire), Boolean(isDanger), observation, montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
+      query = `INSERT INTO reservations (client_id, room_id, reservation_group_id, date_arrivee, date_depart, pdj_inclus, formule_repas, pdj_article_nom, pdj_tarif, decoration_type, lit_bebe, lit_supplementaire, is_danger, observation, montant_brut, remise_pourcentage, montant_remise, montant_total, statut, type_reservation, laundry_included, laundry_price, manual_price)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+      params = [clientId, roomId, reservationGroupId, dateArrivee, dateDepart, Boolean(pdjInclus), formuleRepas, pdjArticleNom, pdjTarif, decorationType, Boolean(litBebe), Boolean(litSupplementaire), Boolean(isDanger), observation, montantBrut, remisePourcentage || 0, montantRemise || 0, montantTotal, statusValue, typeReservation, Boolean(laundryIncluded), laundryPrice, manualPrice];
     }
 
     const [result] = await conn.query(query, params);
@@ -736,12 +745,14 @@ async function validateReservationDiscount(id, validatedBy) {
 }
 
 async function applyReservationPaymentTransaction(conn, reservationId, {
-  amount, methods, idempotencyKey, createdBy = null, canAuthorizeFree = false,
+  amount, methods, bankAccount = null, idempotencyKey, createdBy = null, canAuthorizeFree = false,
 } = {}) {
   const key = String(idempotencyKey || '').trim();
   if (!key || key.length > 80) throw new Error('Une clé d’idempotence valide est requise.');
+  const requestPayload = { amount: roundMoney(amount), methods };
+  if (bankAccount != null) requestPayload.bankAccount = bankAccount;
   const requestHash = crypto.createHash('sha256')
-    .update(JSON.stringify({ amount: roundMoney(amount), methods }))
+    .update(JSON.stringify(requestPayload))
     .digest('hex');
 
     const [[reservation]] = await conn.query(
@@ -778,6 +789,7 @@ async function applyReservationPaymentTransaction(conn, reservationId, {
       currentCredit: Number(reservation.montant_credit || 0),
       methods,
       canAuthorizeFree,
+      bankAccount,
     });
 
     let extras = [];
@@ -806,6 +818,7 @@ async function applyReservationPaymentTransaction(conn, reservationId, {
       laundry_price: reservation.laundry_included ? Number(reservation.laundry_price || 0) : 0,
       services_extras: extras,
       modes_paiement: methodsForStorage,
+      compte_bancaire: payment.bankAccount,
       montant_cible: payment.amount,
       request_hash: requestHash,
       statut_paiement_apres_operation: paymentStatus,

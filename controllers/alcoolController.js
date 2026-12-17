@@ -4,6 +4,47 @@ const { pool, withTransaction } = require('../config/db');
 const ApiError = require('../utils/ApiError');
 const { ok, created } = require('../utils/apiResponse');
 
+let alcoolOrderTablesReady;
+
+function ensureAlcoolOrderTables() {
+  if (!alcoolOrderTablesReady) {
+    alcoolOrderTablesReady = (async () => {
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS alcool_orders (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+          client_name VARCHAR(150) DEFAULT NULL,
+          table_id BIGINT UNSIGNED DEFAULT NULL,
+          nombre_personnes INT NOT NULL DEFAULT 1,
+          moyen_paiement VARCHAR(30) NOT NULL DEFAULT 'ESPECES',
+          statut VARCHAR(30) DEFAULT 'EN_ATTENTE',
+          montant_total DECIMAL(10,2) DEFAULT 0.00,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id),
+          KEY idx_alcool_orders_table_id (table_id)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS alcool_order_items (
+          id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
+          order_id BIGINT UNSIGNED NOT NULL,
+          nom VARCHAR(150) DEFAULT NULL,
+          quantite INT DEFAULT 1,
+          prix DECIMAL(10,2) DEFAULT 0.00,
+          created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+          PRIMARY KEY (id),
+          KEY idx_alcool_order_items_order_id (order_id),
+          CONSTRAINT fk_alcool_order_items_order FOREIGN KEY (order_id)
+            REFERENCES alcool_orders(id) ON DELETE CASCADE
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci
+      `);
+    })().catch((error) => {
+      alcoolOrderTablesReady = undefined;
+      throw error;
+    });
+  }
+  return alcoolOrderTablesReady;
+}
+
 const alcoolTables = createCrudModel({
   table: 'alcool_tables',
   pk: 'id',
@@ -297,6 +338,7 @@ async function listTransactionsHandler(req, res) {
 }
 
 async function listBarOrdersHandler(req, res) {
+  await ensureAlcoolOrderTables();
   const [orders] = await pool.query('SELECT * FROM alcool_orders ORDER BY created_at DESC');
   const orderIds = orders.map((order) => order.id);
   if (!orderIds.length) return ok(res, []);
@@ -329,6 +371,7 @@ async function listBarOrdersHandler(req, res) {
 }
 
 async function createBarOrderHandler(req, res) {
+  await ensureAlcoolOrderTables();
   const { client, table, nombre_personnes, moyen_paiement, items } = req.body || {};
   if (!client || table === undefined || !Array.isArray(items) || items.length === 0) {
     throw ApiError.badRequest('client, table et items sont requis');
@@ -404,6 +447,7 @@ async function createBarOrderHandler(req, res) {
 }
 
 async function deleteBarOrderHandler(req, res) {
+  await ensureAlcoolOrderTables();
   return withTransaction(async (conn) => {
     const [orders] = await conn.query('SELECT id FROM alcool_orders WHERE id = ? FOR UPDATE', [req.params.id]);
     if (!orders.length) throw ApiError.notFound(`Commande #${req.params.id} introuvable`);
@@ -426,6 +470,7 @@ async function deleteBarOrderHandler(req, res) {
 }
 
 async function updateBarOrderStatusHandler(req, res) {
+  await ensureAlcoolOrderTables();
   const { statut } = req.body || {};
   if (!VALID_ORDER_STATUTS.includes(statut)) {
     throw ApiError.badRequest(`Statut invalide: ${statut}. Valeurs autorisées: ${VALID_ORDER_STATUTS.join(', ')}`);

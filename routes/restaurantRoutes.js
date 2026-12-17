@@ -28,6 +28,9 @@ router.get('/stock/locations', ctrl.restaurantStockLocationsHandler);
 // DELETE /api/restaurant/stock?id=... or ?product_id=...&location_id=...
 router.delete('/stock', managementRoles, ctrl.removeRestaurantStockHandler);
 router.use('/stock/locations', managementRoles, createCrudRouter(stockCtrl.stockLocationsCrud));
+router.get('/products/order-options', ctrl.productsCrud.orderOptions);
+router.get('/products/:id/options', ctrl.productsCrud.getOptions);
+router.put('/products/:id/options', managementRoles, ctrl.productsCrud.saveOptions);
 router.get('/products/:id/recipe', ctrl.productsCrud.getRecipe);
 router.put('/products/:id/recipe', managementRoles, ctrl.productsCrud.saveRecipe);
 router.get('/products/next-code', ctrl.productsCrud.nextCode);
@@ -56,6 +59,7 @@ router.post('/orders', serviceRoles, ctrl.createOrderHandler);
 router.post('/orders/close-all', cashierRoles, ctrl.closeAllRestaurantOrdersHandler);
 router.get('/orders/in-progress', ctrl.ordersInProgressHandler);
 router.get('/orders/history-total', ctrl.historyTotalHandler);
+router.get('/orders/sales-quantities', cashierRoles, ctrl.restaurantSalesQuantitiesHandler);
 router.get('/orders/:id/invoice', ctrl.orderInvoiceHandler);
 router.get('/orders/:id/invoice.pdf', ctrl.orderInvoicePdfHandler);
 router.get('/orders/:id/detail', ctrl.orderDetailHandler);

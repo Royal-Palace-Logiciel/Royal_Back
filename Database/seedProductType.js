@@ -28,6 +28,10 @@ class SeedProductType {
         description: 'Produits consommables non alimentaires'
       },
       {
+        nom: 'MATERIEL',
+        description: 'Matériel et équipements suivis en stock'
+      },
+      {
         nom: 'EMBALLAGE',
         description: 'Boîtes, sacs, cartons, emballages'
       },

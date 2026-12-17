@@ -178,7 +178,9 @@ async function listBarOrders({ createdBy } = {}) {
 
 async function listBarHistory() {
   await ensureBarOrderTables();
-  const [orders] = await pool.query("SELECT * FROM bar_orders WHERE statut = 'CLOTUREE' ORDER BY cloture_at DESC, created_at DESC");
+  const [orders] = await pool.query(
+    "SELECT * FROM bar_orders WHERE statut IN ('ENCAISSEE', 'CLOTUREE') ORDER BY COALESCE(cloture_at, created_at) DESC, created_at DESC"
+  );
   const orderIds = orders.map((order) => order.id);
   if (!orderIds.length) return [];
   const [items] = await pool.query('SELECT * FROM bar_order_items WHERE order_id IN (?) ORDER BY id ASC', [orderIds]);

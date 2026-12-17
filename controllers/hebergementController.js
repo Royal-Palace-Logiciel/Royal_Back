@@ -12,6 +12,22 @@ const { createCrudController } = require('./controllerFactory');
 const ApiError = require('../utils/ApiError');
 const { ok, created, noContent } = require('../utils/apiResponse');
 
+const RESERVATION_DECORATION_TYPES = new Set([
+  'NUIT_DE_NOCES',
+  'ANNIVERSAIRE_MARIAGE',
+  'SAINT_VALENTIN',
+  'ANNIVERSAIRE',
+]);
+
+function normalizeReservationDecoration(value) {
+  const decoration = String(value || '').trim().toUpperCase();
+  if (!decoration) return null;
+  if (!RESERVATION_DECORATION_TYPES.has(decoration)) {
+    throw ApiError.badRequest('Type de décoration de chambre invalide');
+  }
+  return decoration;
+}
+
 function isAdmin(req) {
   return String(req.user?.role || '').toLowerCase() === 'admin';
 }
@@ -399,6 +415,9 @@ reservationsCrud.update = async function(req, res) {
   if (Object.prototype.hasOwnProperty.call(body, 'pdj_article_nom')) {
     body.pdj_article_nom = String(body.pdj_article_nom || '').trim().slice(0, 150) || null;
   }
+  if (Object.prototype.hasOwnProperty.call(body, 'decoration_type')) {
+    body.decoration_type = normalizeReservationDecoration(body.decoration_type);
+  }
   const row = await heb.Reservations.update(id, body, modifiedBy);
   return ok(res, row);
 };
@@ -502,7 +521,7 @@ async function availableRoomsHandler(req, res) {
 }
 
 async function createReservationHandler(req, res) {
-  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, lit_bebe = false, lit_supplementaire = false, is_danger = false, observation = '', remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
+  const { client_id, room_id, date_arrivee, date_depart, pdj_inclus = false, formule_repas, pdj_article_nom = 'Petit-déjeuner continental', pdj_tarif = 22000, decoration_type = null, lit_bebe = false, lit_supplementaire = false, is_danger = false, observation = '', remise_pourcentage = 0, guests, occupants = [], statut, type_reservation = 'BOOKING', origine_reservation = 'DESK', tarif_category = 'PUBLIC', laundry_included = false, laundry_price = 0, manual_price = 0, exchange_rate = 39.76, services_extras } = req.body;
   if (!client_id || !room_id || !date_arrivee || !date_depart) {
     throw ApiError.badRequest('client_id, room_id, date_arrivee, date_depart sont requis');
   }
@@ -527,6 +546,7 @@ async function createReservationHandler(req, res) {
   if (!['TELEPHONE', 'DESK', 'MAIL'].includes(String(origine_reservation).toUpperCase())) {
     throw ApiError.badRequest('origine_reservation invalide');
   }
+  const decorationType = normalizeReservationDecoration(decoration_type);
   if (!Array.isArray(occupants)) throw ApiError.badRequest('occupants doit être un tableau');
   for (const occupant of occupants) {
     if (!occupant?.nom || !occupant?.room_id) {
@@ -572,6 +592,7 @@ async function createReservationHandler(req, res) {
     formuleRepas: mealPlan,
     pdjArticleNom: mealPlan === 'SANS_PENSION' ? null : String(pdj_article_nom || 'Petit-déjeuner continental').trim().slice(0, 150),
     pdjTarif: breakfastRate,
+    decorationType,
     litBebe: Boolean(lit_bebe),
     litSupplementaire: Boolean(lit_supplementaire),
     isDanger: is_danger === true || is_danger === 1 || ['1', 'true'].includes(String(is_danger).toLowerCase()),
@@ -615,6 +636,7 @@ async function createReservationPaymentHandler(req, res) {
     const result = await heb.createReservationPayment(req.params.id, {
       amount: req.body?.montant,
       methods: req.body?.modes_paiement,
+      bankAccount: req.body?.compte_bancaire,
       idempotencyKey: req.body?.idempotency_key,
       createdBy: req.user?.id_admin || req.user?.id,
       canAuthorizeFree,
@@ -1186,4 +1208,5 @@ module.exports = {
   updateHotelReportWhatsappRecipientHandler, deleteHotelReportWhatsappRecipientHandler,
   hotelReportWhatsappSessionHandler, connectHotelReportWhatsappSessionHandler,
   disconnectHotelReportWhatsappSessionHandler, hotelReportWhatsappGroupsHandler,
+  normalizeReservationDecoration,
 };
