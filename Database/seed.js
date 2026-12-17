@@ -10,6 +10,7 @@ const SeedQuintanaSkyProducts = require('./Seedquintanaskyproducts');
 const SeedBillardExtras = require('./seedBillardExtras');
 const SeedBottleExtras = require('./seedBottleExtras');
 const SeedRestaurantIngredients = require('./seedRestaurantIngredients');
+const SeedInventoryMaterials = require('./seedInventoryMaterials');
 
 /**
  * Script principal pour exécuter tous les seeders
@@ -59,6 +60,10 @@ async function runAllSeeders() {
     // 11. Seeder des ingrédients du restaurant
     const seedIngredients = new SeedRestaurantIngredients();
     await seedIngredients.run();
+
+    // 12. Matériel d'inventaire fourni
+    const seedInventoryMaterials = new SeedInventoryMaterials();
+    await seedInventoryMaterials.run();
 
     console.log('\n🎉 Tous les seeders ont été exécutés avec succès !');
 
