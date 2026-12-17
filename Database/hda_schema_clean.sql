@@ -779,20 +779,25 @@ CREATE TABLE `recipe_items` (
 CREATE TABLE `restaurant_product_accompaniments` (
   `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
   `product_id` bigint(20) UNSIGNED NOT NULL,
+  `stock_product_id` bigint(20) UNSIGNED DEFAULT NULL,
   `nom` varchar(120) NOT NULL,
+  `quantite_par_plat` decimal(15,2) NOT NULL DEFAULT 1.00,
   `sort_order` int(11) NOT NULL DEFAULT 0,
   PRIMARY KEY (`id`),
-  KEY `idx_restaurant_accompaniments_product` (`product_id`)
+  KEY `idx_restaurant_accompaniments_product` (`product_id`),
+  KEY `idx_restaurant_accompaniments_stock_product` (`stock_product_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `restaurant_order_supplements` (
   `id` bigint(20) UNSIGNED NOT NULL AUTO_INCREMENT,
   `order_id` bigint(20) UNSIGNED NOT NULL,
+  `stock_product_id` bigint(20) UNSIGNED DEFAULT NULL,
   `nom` varchar(120) NOT NULL,
   `quantite` decimal(15,2) NOT NULL,
   `prix_unitaire` decimal(15,2) NOT NULL,
   PRIMARY KEY (`id`),
-  KEY `idx_restaurant_order_supplements_order` (`order_id`)
+  KEY `idx_restaurant_order_supplements_order` (`order_id`),
+  KEY `idx_restaurant_order_supplements_stock_product` (`stock_product_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 
 CREATE TABLE `restaurant_order_item_supplements` (

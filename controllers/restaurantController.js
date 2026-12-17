@@ -276,8 +276,11 @@ const productsCrud = {
   create: async (req, res) => {
     const productName = String(req.body?.nom || '').trim();
     const normalizedName = normalizeRestaurantProductName(productName);
+    const productType = String(req.body?.type_produit || 'PRODUIT_FINI');
+    const sourceModule = productType === 'CONSOMMABLE' ? 'RESTAURANT_EXTRA' : 'RESTAURANT';
     const [restaurantProducts] = await pool.query(
-      "SELECT id, nom FROM products WHERE source_module = 'RESTAURANT' AND actif = 1"
+      'SELECT id, nom FROM products WHERE source_module = ? AND type_produit = ? AND actif = 1',
+      [sourceModule, productType]
     );
     const matchingProducts = normalizedName ? restaurantProducts.filter(
       (product) => normalizeRestaurantProductName(product.nom) === normalizedName
@@ -296,32 +299,52 @@ const productsCrud = {
       const product = await stock.Products.update(matchingProducts[0].id, {
         ...req.body,
         nom: productName,
-        source_module: 'RESTAURANT',
+        source_module: sourceModule,
         actif: true,
       });
       return ok(res, product);
     }
 
-    const code = await nextRestaurantProductCode();
-    const product = await stock.Products.create({ ...req.body, nom: productName, code, source_module: 'RESTAURANT' });
+    const code = productType === 'CONSOMMABLE' ? `EXTRA-${Date.now()}` : await nextRestaurantProductCode();
+    const product = await stock.Products.create({ ...req.body, nom: productName, code, source_module: sourceModule });
     return created(res, product);
   },
   update: async (req, res) => {
     const product = await stock.Products.findById(req.params.id);
-    if (!product || product.source_module !== 'RESTAURANT') {
+    if (!product || !['RESTAURANT', 'RESTAURANT_EXTRA'].includes(product.source_module)) {
       throw ApiError.notFound(`Produit restaurant #${req.params.id} introuvable`);
     }
-    return ok(res, await stock.Products.update(req.params.id, { ...req.body, source_module: 'RESTAURANT' }));
+    return ok(res, await stock.Products.update(req.params.id, { ...req.body, source_module: product.source_module }));
   },
   remove: async (req, res) => {
+    await resto.ensureRestaurantSchema();
+    await stock.ensureStockSchema();
     const result = await withTransaction(async (connection) => {
       const [products] = await connection.query(
         'SELECT id, source_module FROM products WHERE id = ? FOR UPDATE',
         [req.params.id]
       );
       const product = products[0];
-      if (!product || product.source_module !== 'RESTAURANT') {
+      if (!product || !['RESTAURANT', 'RESTAURANT_EXTRA'].includes(product.source_module)) {
         throw ApiError.notFound(`Produit restaurant #${req.params.id} introuvable`);
+      }
+
+      const [[accompanimentLink]] = await connection.query(
+        'SELECT COUNT(*) AS total FROM restaurant_product_accompaniments WHERE stock_product_id = ?',
+        [product.id]
+      );
+      if (Number(accompanimentLink.total) > 0) {
+        throw ApiError.conflict('Cet article est configuré comme accompagnement inclus. Retirez-le des fiches de plats avant de le supprimer.');
+      }
+      const [[history]] = await connection.query(
+        `SELECT
+           (SELECT COUNT(*) FROM restaurant_order_supplements WHERE stock_product_id = ?) +
+           (SELECT COUNT(*) FROM stock_movements WHERE product_id = ?) AS total`,
+        [product.id, product.id]
+      );
+      if (Number(history.total) > 0) {
+        await connection.query('UPDATE products SET actif = 0 WHERE id = ?', [product.id]);
+        return { deleted: false, archived: true };
       }
 
       await connection.query('DELETE FROM stocks WHERE product_id = ?', [product.id]);
@@ -369,14 +392,13 @@ function normalizeRestaurantOrderSupplements(supplements) {
     throw ApiError.badRequest('La liste des suppléments de la commande doit être valide.');
   }
   return supplements.map((supplement) => {
-    const nom = String(supplement?.nom || '').trim();
+    const stock_product_id = Number(supplement?.stock_product_id);
     const quantite = Number(supplement?.quantite);
-    const prix_unitaire = Number(supplement?.prix_unitaire);
-    if (!nom || nom.length > 120 || !Number.isInteger(quantite) || quantite <= 0
-      || !Number.isFinite(prix_unitaire) || prix_unitaire <= 0) {
-      throw ApiError.badRequest('Chaque supplément doit avoir un libellé, une quantité entière positive et un prix positif.');
+    if (!Number.isInteger(stock_product_id) || stock_product_id <= 0
+      || !Number.isInteger(quantite) || quantite <= 0) {
+      throw ApiError.badRequest('Chaque supplément doit référencer un article de stock avec une quantité entière positive.');
     }
-    return { nom, quantite, prix_unitaire };
+    return { stock_product_id, quantite };
   });
 }
 
@@ -472,7 +494,7 @@ async function orderInvoiceHandler(req, res) {
 
   const invoiceRows = [
     ...rows.flatMap((r) => [
-      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
+      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.map((item) => item.nom).join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
       ...(r.supplements || []).map((supplement) => ({
         nom: `Supplément : ${supplement.nom}`,
         quantite: Number(r.quantite || 0) * Number(supplement.quantite || 0),
@@ -634,7 +656,7 @@ async function orderInvoicePdfHandler(req, res) {
   doc.font('Helvetica').fontSize(9).fillColor('#000');
   const invoiceRows = [
     ...rows.flatMap((r) => [
-      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
+      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.map((item) => item.nom).join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
       ...(r.supplements || []).map((supplement) => ({
         nom: `Supplément : ${supplement.nom}`,
         quantite: Number(r.quantite || 0) * Number(supplement.quantite || 0),
@@ -698,6 +720,7 @@ async function restaurantStockHandler(req, res) {
   const stockJoin = hasLocation
     ? 'LEFT JOIN stocks s ON s.product_id = p.id AND s.location_id = ? JOIN stock_locations sl ON sl.id = ?'
     : 'JOIN stocks s ON s.product_id = p.id JOIN stock_locations sl ON sl.id = s.location_id';
+  const sourceModule = req.query.type_produit === 'CONSOMMABLE' ? 'RESTAURANT_EXTRA' : 'RESTAURANT';
   const stockParams = hasLocation ? [locationId, locationId] : [];
   const [rows] = await pool.query(
     `SELECT s.id, p.id AS product_id, sl.id AS location_id, COALESCE(s.quantite, 0) AS quantite,
@@ -710,9 +733,9 @@ async function restaurantStockHandler(req, res) {
      ${stockJoin}
      LEFT JOIN categories c ON c.id = p.category_id
      LEFT JOIN subcategories sc ON sc.id = p.subcategory_id
-     WHERE p.actif = 1 AND p.source_module = 'RESTAURANT'${req.query.type_produit ? ' AND p.type_produit = ?' : ''}
+     WHERE p.actif = 1 AND p.source_module = ?${req.query.type_produit ? ' AND p.type_produit = ?' : ''}
      ORDER BY p.nom ASC`,
-    [...stockParams, ...(req.query.type_produit ? [req.query.type_produit] : [])]
+    [...stockParams, sourceModule, ...(req.query.type_produit ? [req.query.type_produit] : [])]
   );
   return ok(res, rows);
 }
@@ -724,8 +747,12 @@ async function restaurantStockLocationsHandler(req, res) {
 
 async function restaurantStockMovementsHandler(req, res) {
   await stock.ensureStockSchema();
-  const conditions = ["p.source_module = 'RESTAURANT'", "p.type_produit = 'MATIERE_PREMIERE'"];
-  const values = [];
+  const stockType = String(req.query.type_produit || 'MATIERE_PREMIERE');
+  if (!['MATIERE_PREMIERE', 'CONSOMMABLE'].includes(stockType)) {
+    throw ApiError.badRequest('type_produit doit être MATIERE_PREMIERE ou CONSOMMABLE');
+  }
+  const conditions = ['p.source_module = ?', 'p.type_produit = ?'];
+  const values = [stockType === 'CONSOMMABLE' ? 'RESTAURANT_EXTRA' : 'RESTAURANT', stockType];
   const search = String(req.query.q || '').trim();
   if (search) {
     conditions.push('p.nom LIKE ?');
@@ -807,6 +834,7 @@ async function adjustRestaurantStockHandler(req, res) {
     referenceId: reference_id,
     motif: String(motif || (type_mouvement === 'ENTREE' ? 'Approvisionnement manuel' : 'Sortie manuelle')).trim().slice(0, 255),
     userId: req.user?.id_admin || req.user?.id,
+    allowNegative: false,
   });
   const [rows] = await pool.query(
     'SELECT quantite FROM stocks WHERE product_id = ? AND location_id = ?',
@@ -1218,22 +1246,26 @@ async function historyTotalHandler(req, res) {
      LEFT JOIN clients c ON c.id = o.client_id
      LEFT JOIN (
        SELECT item.order_id, item.id, item.quantite, item.prix_unitaire,
-              product.nom AS product_nom, category.nom AS category_nom
+              CONVERT(product.nom USING utf8mb4) COLLATE utf8mb4_general_ci AS product_nom,
+              CONVERT(category.nom USING utf8mb4) COLLATE utf8mb4_general_ci AS category_nom
        FROM order_items item
        LEFT JOIN products product ON product.id = item.product_id
        LEFT JOIN categories category ON category.id = product.category_id
        UNION ALL
-       SELECT parent.order_id, CONCAT('S-', supplement.id) AS id,
+       SELECT parent.order_id,
+              CONVERT(CONCAT('S-', supplement.id) USING utf8mb4) COLLATE utf8mb4_general_ci AS id,
               parent.quantite * supplement.quantite AS quantite,
-              supplement.prix_unitaire, CONCAT('Supplément : ', supplement.nom) AS product_nom,
-              'Suppléments' AS category_nom
+              supplement.prix_unitaire,
+              CONVERT(CONCAT('Supplément : ', CONVERT(supplement.nom USING utf8mb4)) USING utf8mb4) COLLATE utf8mb4_general_ci AS product_nom,
+              CONVERT('Suppléments' USING utf8mb4) COLLATE utf8mb4_general_ci AS category_nom
        FROM restaurant_order_item_supplements supplement
        JOIN order_items parent ON parent.id = supplement.order_item_id
        UNION ALL
-       SELECT supplement.order_id, CONCAT('OS-', supplement.id) AS id,
+       SELECT supplement.order_id,
+              CONVERT(CONCAT('OS-', supplement.id) USING utf8mb4) COLLATE utf8mb4_general_ci AS id,
               supplement.quantite, supplement.prix_unitaire,
-              CONCAT('Supplément : ', supplement.nom) AS product_nom,
-              'Suppléments' AS category_nom
+              CONVERT(CONCAT('Supplément : ', CONVERT(supplement.nom USING utf8mb4)) USING utf8mb4) COLLATE utf8mb4_general_ci AS product_nom,
+              CONVERT('Suppléments' USING utf8mb4) COLLATE utf8mb4_general_ci AS category_nom
        FROM restaurant_order_supplements supplement
      ) oi ON oi.order_id = o.id
      WHERE o.source_module = 'RESTAURANT'
@@ -1265,7 +1297,15 @@ async function historyTotalHandler(req, res) {
   for (const row of paymentRows) {
     let payment = paymentById.get(row.payment_id);
     if (!payment) {
-      const details = typeof row.details === 'string' ? JSON.parse(row.details) : row.details;
+      let details = row.details;
+      if (typeof details === 'string') {
+        try {
+          details = JSON.parse(details);
+        } catch (error) {
+          console.warn(`[restaurant] Détails JSON invalides pour le paiement #${row.payment_id}; utilisation du mode de paiement enregistré.`);
+          details = null;
+        }
+      }
       const modesPaiement = Array.isArray(details?.modes_paiement)
         ? details.modes_paiement
         : (row.moyen_paiement && row.moyen_paiement !== 'MULTI'

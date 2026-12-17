@@ -58,10 +58,30 @@ test('ingredient movement history supports filters and pagination metadata', asy
   assert.equal(response.body.meta.limit, 1);
   assert.equal(response.body.meta.offset, 1);
   assert.equal(response.body.data[0].motif, 'Livraison');
-  assert.deepEqual(statements[0].params, ['%Farine%', 'ENTREE', 2]);
-  assert.deepEqual(statements[1].params, ['%Farine%', 'ENTREE', 2, 1, 1]);
+  assert.deepEqual(statements[0].params, ['RESTAURANT', 'MATIERE_PREMIERE', '%Farine%', 'ENTREE', 2]);
+  assert.deepEqual(statements[1].params, ['RESTAURANT', 'MATIERE_PREMIERE', '%Farine%', 'ENTREE', 2, 1, 1]);
   assert.match(statements[1].sql, /stock_after_calculated/);
   assert.match(statements[1].sql, /user_nom/);
+});
+
+test('dedicated accompaniment stock movement history filters consumables separately', async () => {
+  const statements = [];
+  db.pool.query = async (sql, params) => {
+    statements.push({ sql: sql.replace(/\s+/g, ' '), params });
+    if (sql.includes('COUNT(*) AS total')) return [[{ total: 0 }], []];
+    return [[], []];
+  };
+  const response = {
+    statusCode: null,
+    status(statusCode) { this.statusCode = statusCode; return this; },
+    json(body) { this.statusCode = 200; this.body = body; return this; },
+  };
+
+  await restaurantStockMovementsHandler({ query: { type_produit: 'CONSOMMABLE' } }, response);
+
+  assert.equal(response.body.meta.total, 0);
+  assert.deepEqual(statements[0].params, ['RESTAURANT_EXTRA', 'CONSOMMABLE']);
+  assert.match(statements[0].sql, /p\.type_produit = \?/);
 });
 
 test('removing an ingredient stock row records its remaining quantity as an outbound movement', async () => {

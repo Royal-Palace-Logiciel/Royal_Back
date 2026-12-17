@@ -16,6 +16,8 @@ db.pool.query = async (sql) => {
   }
   if (normalized.startsWith('SELECT p.id AS payment_id')) {
     assert.match(normalized, /LEFT JOIN clients c ON c\.id = o\.client_id/);
+    assert.match(normalized, /CONVERT\(product\.nom USING utf8mb4\) COLLATE utf8mb4_general_ci AS product_nom/);
+    assert.match(normalized, /CONVERT\(category\.nom USING utf8mb4\) COLLATE utf8mb4_general_ci AS category_nom/);
     return [[{
       payment_id: 501,
       invoice_id: 801,
@@ -37,7 +39,7 @@ db.pool.query = async (sql) => {
       prix_unitaire: '125000.00',
       product_nom: 'Jus',
       category_nom: 'Boissons',
-      details: null,
+      details: 'legacy payment details',
     }], []];
   }
   if (normalized.startsWith('SELECT r.id AS reservation_id')) return [[], []];
@@ -80,6 +82,7 @@ test('sales history includes invoice, order date, customer and item category det
   assert.equal(payment.client_nom, 'Rakoto');
   assert.equal(payment.client_prenom, 'Miora');
   assert.equal(payment.notes, 'Sans piment');
+  assert.deepEqual(payment.modes_paiement, [{ moyen_paiement: 'ESPECES', montant: 125000 }]);
   assert.equal(payment.items[0].category_nom, 'Boissons');
 });
 
