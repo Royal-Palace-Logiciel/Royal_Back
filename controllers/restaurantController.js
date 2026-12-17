@@ -262,6 +262,17 @@ const productsCrud = {
     return ok(res, { product_id: productId, ingredients: normalizedIngredients });
   },
   nextCode: async (req, res) => ok(res, { code: await nextRestaurantProductCode() }),
+  getOptions: async (req, res) => {
+    const product = await stock.Products.findById(req.params.id);
+    if (!product || product.source_module !== 'RESTAURANT') {
+      throw ApiError.notFound(`Produit restaurant #${req.params.id} introuvable`);
+    }
+    return ok(res, await resto.getProductOrderOptions(req.params.id));
+  },
+  saveOptions: async (req, res) => ok(res, await resto.saveProductOrderOptions(Number(req.params.id), {
+    accompagnements: req.body?.accompagnements,
+  })),
+  orderOptions: async (req, res) => ok(res, await resto.getRestaurantOrderOptions()),
   create: async (req, res) => {
     const productName = String(req.body?.nom || '').trim();
     const normalizedName = normalizeRestaurantProductName(productName);
@@ -328,10 +339,52 @@ const productsCrud = {
   }
 };
 
+function normalizeRestaurantOrderItems(items) {
+  if (!Array.isArray(items) || items.length === 0) {
+    throw ApiError.badRequest('items requis (au moins une ligne)');
+  }
+  return items.map((item) => {
+    const quantity = Number(item?.quantite);
+    const unitPrice = Number(item?.prix_unitaire);
+    if (!Number.isInteger(Number(item?.product_id)) || Number(item.product_id) <= 0
+      || !Number.isFinite(quantity) || quantity <= 0
+      || !Number.isFinite(unitPrice) || unitPrice < 0) {
+      throw ApiError.badRequest('Chaque plat doit avoir un produit et une quantité valides.');
+    }
+    if (item.supplements !== undefined && (!Array.isArray(item.supplements) || item.supplements.length > 0)) {
+      throw ApiError.badRequest('Les suppléments doivent être saisis au niveau de la commande, pas du plat.');
+    }
+    return {
+      ...item,
+      product_id: Number(item.product_id),
+      quantite: quantity,
+      prix_unitaire: unitPrice,
+    };
+  });
+}
+
+function normalizeRestaurantOrderSupplements(supplements) {
+  if (supplements === undefined) return [];
+  if (!Array.isArray(supplements)) {
+    throw ApiError.badRequest('La liste des suppléments de la commande doit être valide.');
+  }
+  return supplements.map((supplement) => {
+    const nom = String(supplement?.nom || '').trim();
+    const quantite = Number(supplement?.quantite);
+    const prix_unitaire = Number(supplement?.prix_unitaire);
+    if (!nom || nom.length > 120 || !Number.isInteger(quantite) || quantite <= 0
+      || !Number.isFinite(prix_unitaire) || prix_unitaire <= 0) {
+      throw ApiError.badRequest('Chaque supplément doit avoir un libellé, une quantité entière positive et un prix positif.');
+    }
+    return { nom, quantite, prix_unitaire };
+  });
+}
+
 async function createOrderHandler(req, res) {
   console.debug('[restaurant] createOrderHandler body:', JSON.stringify(req.body));
-  const { client_id, table_id, items, notes, location_type, special_person_name } = req.body;
-  if (!items || !items.length) throw ApiError.badRequest('items requis (au moins une ligne)');
+  const { client_id, table_id, notes, location_type, special_person_name } = req.body;
+  const items = normalizeRestaurantOrderItems(req.body?.items);
+  const supplements = normalizeRestaurantOrderSupplements(req.body?.supplements);
 
   try {
     if (client_id) {
@@ -347,7 +400,11 @@ async function createOrderHandler(req, res) {
     const productIds = items.map((it) => Number(it.product_id)).filter(Boolean);
     if (!productIds.length) throw ApiError.badRequest('Chaque ligne doit contenir product_id valide');
     const placeholders = productIds.map(() => '?').join(',');
-    const [foundProducts] = await pool.query(`SELECT id FROM products WHERE id IN (${placeholders})`, productIds);
+    const [foundProducts] = await pool.query(
+      `SELECT id FROM products WHERE id IN (${placeholders})
+       AND source_module = 'RESTAURANT' AND type_produit = 'PRODUIT_FINI' AND actif = 1`,
+      productIds
+    );
     const foundIds = new Set(foundProducts.map((p) => Number(p.id)));
     const missing = productIds.filter((id) => !foundIds.has(id));
     if (missing.length) throw ApiError.badRequest(`product_id introuvable: ${missing.join(',')}`);
@@ -357,17 +414,22 @@ async function createOrderHandler(req, res) {
     throw ApiError.badRequest('Données de référence invalides');
   }
 
-  const order = await resto.createOrderWithItems({ clientId: client_id, tableId: table_id, items, notes, locationType: location_type, specialPersonName: special_person_name });
+  const order = await resto.createOrderWithItems({ clientId: client_id, tableId: table_id, items, supplements, notes, locationType: location_type, specialPersonName: special_person_name });
   return created(res, order);
 }
 
 async function updateOrderHandler(req, res) {
-  const { client_id, table_id, items, notes, location_type, special_person_name } = req.body;
-  if (!Array.isArray(items) || !items.length) throw ApiError.badRequest('items requis (au moins une ligne)');
+  const { client_id, table_id, notes, location_type, special_person_name } = req.body;
+  const items = normalizeRestaurantOrderItems(req.body?.items);
+  const supplements = normalizeRestaurantOrderSupplements(req.body?.supplements);
 
   const productIds = items.map((item) => Number(item.product_id)).filter(Boolean);
   const placeholders = productIds.map(() => '?').join(',');
-  const [foundProducts] = await pool.query(`SELECT id FROM products WHERE id IN (${placeholders})`, productIds);
+  const [foundProducts] = await pool.query(
+    `SELECT id FROM products WHERE id IN (${placeholders})
+     AND source_module = 'RESTAURANT' AND type_produit = 'PRODUIT_FINI' AND actif = 1`,
+    productIds
+  );
   const foundIds = new Set(foundProducts.map((product) => Number(product.id)));
   const missing = productIds.filter((id) => !foundIds.has(id));
   if (missing.length) throw ApiError.badRequest(`product_id introuvable: ${missing.join(',')}`);
@@ -377,6 +439,7 @@ async function updateOrderHandler(req, res) {
     clientId: client_id,
     tableId: table_id,
     items,
+    supplements,
     notes,
     locationType: location_type,
     specialPersonName: special_person_name,
@@ -402,27 +465,39 @@ async function orderInvoiceHandler(req, res) {
   }
 
   const rows = order.items || [];
-  const total = Number(order.montant_total || rows.reduce((s, r) => s + Number(r.quantite) * Number(r.prix_unitaire || 0), 0));
+  const total = Number(order.montant_total || resto.getRestaurantOrderTotal(order, rows));
 
   const date = order.created_at ? new Date(order.created_at).toLocaleString() : '';
   const tableNum = order.table_numero || '';
 
-  const rowsHtml = rows
-    .map((r, idx) => {
-      const qty = Number(r.quantite || 0);
-      const pu = Number(r.prix_unitaire || 0);
+  const invoiceRows = [
+    ...rows.flatMap((r) => [
+      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
+      ...(r.supplements || []).map((supplement) => ({
+        nom: `Supplément : ${supplement.nom}`,
+        quantite: Number(r.quantite || 0) * Number(supplement.quantite || 0),
+        prix_unitaire: Number(supplement.prix_unitaire || 0),
+      })),
+    ]),
+    ...(order.supplements || []).map((supplement) => ({
+      nom: `Supplément : ${supplement.nom}`,
+      quantite: Number(supplement.quantite || 0),
+      prix_unitaire: Number(supplement.prix_unitaire || 0),
+    })),
+  ];
+  const rowsHtml = invoiceRows.map((r, idx) => {
+      const qty = r.quantite;
+      const pu = r.prix_unitaire;
       const lineTotal = (qty * pu).toFixed(2);
-      const cuisson = r.cuisson ? ` (${escapeHtml(r.cuisson)})` : '';
       return `
         <tr>
           <td class="cell-center">${idx + 1}</td>
-          <td>${escapeHtml(r.product_nom || `#${r.product_id || ''}`)}${cuisson}</td>
+          <td>${escapeHtml(r.nom)}</td>
           <td class="cell-center">${qty}</td>
           <td class="cell-right">${pu.toFixed(2)}</td>
           <td class="cell-right">${lineTotal}</td>
         </tr>`;
-    })
-    .join('');
+  }).join('');
 
   const clientBlock = client
     ? `<div class="client"><strong>Client</strong><div>${escapeHtml((client.nom || client.name || '') + (client.prenom ? ' ' + client.prenom : ''))}</div><div>${escapeHtml(client.telephone || client.phone || '')}</div><div>${escapeHtml(client.email || '')}</div></div>`
@@ -499,7 +574,7 @@ async function orderInvoicePdfHandler(req, res) {
   }
 
   const rows = order.items || [];
-  const total = Number(order.montant_total || rows.reduce((s, r) => s + Number(r.quantite) * Number(r.prix_unitaire || 0), 0));
+  const total = Number(order.montant_total || resto.getRestaurantOrderTotal(order, rows));
   const date = order.created_at ? new Date(order.created_at).toLocaleString() : '';
   const tableNum = order.table_numero || '';
 
@@ -557,11 +632,25 @@ async function orderInvoicePdfHandler(req, res) {
   y += rowHeight + 2;
 
   doc.font('Helvetica').fontSize(9).fillColor('#000');
-  rows.forEach((r, idx) => {
-    const qty = Number(r.quantite || 0);
-    const pu = Number(r.prix_unitaire || 0);
+  const invoiceRows = [
+    ...rows.flatMap((r) => [
+      { nom: `${r.product_nom || `#${r.product_id || ''}`}${r.accompagnements?.length ? ` — Accompagnement inclus : ${r.accompagnements.join(', ')}` : ''}${r.cuisson ? ` (${r.cuisson})` : ''}`, quantite: Number(r.quantite || 0), prix_unitaire: Number(r.prix_unitaire || 0) },
+      ...(r.supplements || []).map((supplement) => ({
+        nom: `Supplément : ${supplement.nom}`,
+        quantite: Number(r.quantite || 0) * Number(supplement.quantite || 0),
+        prix_unitaire: Number(supplement.prix_unitaire || 0),
+      })),
+    ]),
+    ...(order.supplements || []).map((supplement) => ({
+      nom: `Supplément : ${supplement.nom}`,
+      quantite: Number(supplement.quantite || 0),
+      prix_unitaire: Number(supplement.prix_unitaire || 0),
+    })),
+  ];
+  invoiceRows.forEach((r, idx) => {
+    const qty = r.quantite;
+    const pu = r.prix_unitaire;
     const lineTotal = (qty * pu).toFixed(2);
-    const cuisson = r.cuisson ? ` (${r.cuisson})` : '';
 
     if (y > doc.page.height - 80) {
       doc.addPage();
@@ -569,12 +658,13 @@ async function orderInvoicePdfHandler(req, res) {
     }
 
     doc.text(String(idx + 1), col.no, y, { width: 30, align: 'left' });
-    doc.text(String(r.product_nom || `#${r.product_id || ''}`) + cuisson, col.desc, y, { width: 220, align: 'left' });
+    const descriptionHeight = doc.heightOfString(r.nom, { width: 220 });
+    doc.text(r.nom, col.desc, y, { width: 220, align: 'left' });
     doc.text(String(qty), col.qty, y, { width: 40, align: 'right' });
     doc.text(pu.toFixed(2), col.pu, y, { width: 60, align: 'right' });
     doc.text(lineTotal, col.amount, y, { width: 80, align: 'right' });
 
-    y += rowHeight - 4;
+    y += Math.max(rowHeight - 4, descriptionHeight + 2);
     doc.moveTo(left, y).lineTo(right, y).lineWidth(0.4).strokeColor('#e2e8f0').stroke();
     y += 6;
   });
@@ -957,8 +1047,19 @@ async function processPaymentHandler(req, res) {
     let orderTotal = Number(orderRow.montant_total || 0);
     if (!Number.isFinite(orderTotal) || orderTotal <= 0) {
       const [[itemsTotal]] = await conn.query(
-        'SELECT COALESCE(SUM(quantite * prix_unitaire), 0) AS montant_total FROM order_items WHERE order_id = ?',
-        [order_id]
+        `SELECT COALESCE((SELECT SUM(quantite * prix_unitaire) FROM order_items WHERE order_id = ?), 0)
+             + COALESCE((
+               SELECT SUM(parent.quantite * supplement.quantite * supplement.prix_unitaire)
+               FROM restaurant_order_item_supplements supplement
+               JOIN order_items parent ON parent.id = supplement.order_item_id
+               WHERE parent.order_id = ?
+             ), 0)
+             + COALESCE((
+               SELECT SUM(supplement.quantite * supplement.prix_unitaire)
+               FROM restaurant_order_supplements supplement
+               WHERE supplement.order_id = ?
+             ), 0) AS montant_total`,
+        [order_id, order_id, order_id]
       );
       orderTotal = Number(itemsTotal?.montant_total || 0);
     }
@@ -1110,14 +1211,31 @@ async function historyTotalHandler(req, res) {
             o.client_id, c.nom AS client_nom, c.prenom AS client_prenom,
             o.location_type, o.special_person_name, o.notes, t.numero AS table_numero,
             oi.id AS item_id, oi.quantite, oi.prix_unitaire,
-            pr.nom AS product_nom, cat.nom AS category_nom
+            oi.product_nom, oi.category_nom
      FROM payments p
      INNER JOIN orders o ON o.id = p.order_id
      LEFT JOIN tables_restaurant t ON t.id = o.table_id
      LEFT JOIN clients c ON c.id = o.client_id
-     LEFT JOIN order_items oi ON oi.order_id = o.id
-     LEFT JOIN products pr ON pr.id = oi.product_id
-     LEFT JOIN categories cat ON cat.id = pr.category_id
+     LEFT JOIN (
+       SELECT item.order_id, item.id, item.quantite, item.prix_unitaire,
+              product.nom AS product_nom, category.nom AS category_nom
+       FROM order_items item
+       LEFT JOIN products product ON product.id = item.product_id
+       LEFT JOIN categories category ON category.id = product.category_id
+       UNION ALL
+       SELECT parent.order_id, CONCAT('S-', supplement.id) AS id,
+              parent.quantite * supplement.quantite AS quantite,
+              supplement.prix_unitaire, CONCAT('Supplément : ', supplement.nom) AS product_nom,
+              'Suppléments' AS category_nom
+       FROM restaurant_order_item_supplements supplement
+       JOIN order_items parent ON parent.id = supplement.order_item_id
+       UNION ALL
+       SELECT supplement.order_id, CONCAT('OS-', supplement.id) AS id,
+              supplement.quantite, supplement.prix_unitaire,
+              CONCAT('Supplément : ', supplement.nom) AS product_nom,
+              'Suppléments' AS category_nom
+       FROM restaurant_order_supplements supplement
+     ) oi ON oi.order_id = o.id
      WHERE o.source_module = 'RESTAURANT'
        AND p.date_paiement >= ?
        AND p.date_paiement < DATE_ADD(?, INTERVAL 1 DAY)
@@ -1239,7 +1357,7 @@ module.exports = {
   listConferenceBookingsHandler, createConferenceBookingHandler,
   getProductHistoryHandler,
   tablesCrud, ordersCrud, orderItemsCrud, cashiersCrud, sessionsCrud, productsCrud,
-  createOrderHandler, updateOrderHandler, orderDetailHandler, orderInvoiceHandler, ordersInProgressHandler,
+  createOrderHandler, updateOrderHandler, normalizeRestaurantOrderItems, normalizeRestaurantOrderSupplements, orderDetailHandler, orderInvoiceHandler, ordersInProgressHandler,
   orderInvoicePdfHandler, closeAllRestaurantOrdersHandler,
   restaurantStockHandler, restaurantStockLocationsHandler, restaurantStockMovementsHandler,
   adjustRestaurantStockHandler, removeRestaurantStockHandler,
