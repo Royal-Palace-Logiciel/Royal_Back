@@ -41,8 +41,8 @@ async function getProductHistory({ dateFrom, dateTo, productName } = {}) {
       SELECT
         DATE(o.created_at) AS date_vente,
         oi.product_id AS product_id,
-        COALESCE(p.nom, CONCAT('Produit #', oi.product_id)) AS produit,
-        COALESCE(c.nom, 'Autre') AS categorie,
+        CONVERT(COALESCE(p.nom, CONCAT('Produit #', oi.product_id)) USING utf8mb4) COLLATE utf8mb4_general_ci AS produit,
+        CONVERT(COALESCE(c.nom, 'Autre') USING utf8mb4) COLLATE utf8mb4_general_ci AS categorie,
         SUM(oi.quantite) AS quantite_totale,
         SUM(oi.quantite * oi.prix_unitaire) AS montant_total,
         COUNT(DISTINCT o.id) AS nb_commandes
@@ -56,8 +56,8 @@ async function getProductHistory({ dateFrom, dateTo, productName } = {}) {
       SELECT
         DATE(o.created_at) AS date_vente,
         0 AS product_id,
-        CONCAT('Supplément : ', supplement.nom) AS produit,
-        'Suppléments' AS categorie,
+        CONVERT(CONCAT('Supplément : ', supplement.nom) USING utf8mb4) COLLATE utf8mb4_general_ci AS produit,
+        CONVERT('Suppléments' USING utf8mb4) COLLATE utf8mb4_general_ci AS categorie,
         SUM(oi.quantite * supplement.quantite) AS quantite_totale,
         SUM(oi.quantite * supplement.quantite * supplement.prix_unitaire) AS montant_total,
         COUNT(DISTINCT o.id) AS nb_commandes
@@ -70,8 +70,8 @@ async function getProductHistory({ dateFrom, dateTo, productName } = {}) {
       SELECT
         DATE(o.created_at) AS date_vente,
         0 AS product_id,
-        CONCAT('Supplément : ', supplement.nom) AS produit,
-        'Suppléments' AS categorie,
+        CONVERT(CONCAT('Supplément : ', supplement.nom) USING utf8mb4) COLLATE utf8mb4_general_ci AS produit,
+        CONVERT('Suppléments' USING utf8mb4) COLLATE utf8mb4_general_ci AS categorie,
         SUM(supplement.quantite) AS quantite_totale,
         SUM(supplement.quantite * supplement.prix_unitaire) AS montant_total,
         COUNT(DISTINCT o.id) AS nb_commandes

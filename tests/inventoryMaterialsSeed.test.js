@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const SeedInventoryMaterials = require('../Database/seedInventoryMaterials');
 
-test('inventory material seed contains all 108 items with final counts', () => {
+test('inventory material seed contains 107 items and excludes durable bar equipment', () => {
   const groups = new SeedInventoryMaterials().getGroups();
   const items = groups.flatMap((group) => group.items.map(([name, quantity]) => ({
     group: group.code,
@@ -10,10 +10,10 @@ test('inventory material seed contains all 108 items with final counts', () => {
     quantity,
   })));
 
-  assert.equal(items.length, 108);
+  assert.equal(items.length, 107);
   assert.deepEqual(groups.map(({ code, items: groupItems }) => [code, groupItems.length]), [
     ['DIV', 3],
-    ['BAR', 25],
+    ['BAR', 24],
     ['CAF', 23],
     ['SRV', 20],
     ['CUIS', 37],
@@ -22,6 +22,7 @@ test('inventory material seed contains all 108 items with final counts', () => {
   assert.equal(items.find(({ name }) => name === 'Bocal à breffe').quantity, 2);
   assert.equal(items.find(({ name }) => name === 'Tumbler long').quantity, 223);
   assert.equal(items.find(({ name }) => name === 'Cuillère à café').quantity, 119);
+  assert.equal(items.some(({ name }) => name === 'Blender'), false);
 });
 
 test('inventory material groups use designated locations and source modules', () => {

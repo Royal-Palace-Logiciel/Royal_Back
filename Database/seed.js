@@ -11,6 +11,7 @@ const SeedBillardExtras = require('./seedBillardExtras');
 const SeedBottleExtras = require('./seedBottleExtras');
 const SeedRestaurantIngredients = require('./seedRestaurantIngredients');
 const SeedInventoryMaterials = require('./seedInventoryMaterials');
+const SeedBarEquipments = require('./seedBarEquipments');
 
 /**
  * Script principal pour exécuter tous les seeders
@@ -64,6 +65,10 @@ async function runAllSeeders() {
     // 12. Matériel d'inventaire fourni
     const seedInventoryMaterials = new SeedInventoryMaterials();
     await seedInventoryMaterials.run();
+
+    // 13. Équipements durables du bar
+    const seedBarEquipments = new SeedBarEquipments();
+    await seedBarEquipments.run();
 
     console.log('\n🎉 Tous les seeders ont été exécutés avec succès !');
 

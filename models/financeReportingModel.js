@@ -1,28 +1,7 @@
 // models/financeReportingModel.js
 //
-// Ventilation du reporting financier par mois ET par département (CA / charges).
-// Module isolé de financeModel.js : il consomme les mêmes tables sources que
-// financialSummary() mais ajoute la dimension temporelle (année/mois), sans
-// modifier la logique ni les routes existantes du résumé global.
-//
-// Limite connue : financialSummary() valorise les "sorties" Bar et Hébergement
-// à partir d'un instantané du stock actuel (bar_stock / hebergement_stock),
-// qui n'a pas de dimension temporelle. Cette ventilation mensuelle utilise
-// à la place des sources datées :
-//  - Hébergement : les achats de stock déjà enregistrés dans le grand livre
-//    (financial_transactions, ref HEBERGEMENT-STOCK-ADD-%), exclus du résumé
-//    global pour éviter un double comptage avec l'instantané, mais inclus ici.
-//  - Bar : une écriture SORTIE est désormais créée dans financial_transactions
-//    au moment où bar_stock est décrémenté (voir models/barOrder.model.js,
-//    ref BAR-ORDER-<id>-STOCK). Avant ce correctif, aucune trace datée
-//    n'existait pour la consommation de stock du Bar.
-//  - Autres localisations (ex. Restaurant, via la table `stocks` générique) :
-//    cumul mensuel des sorties enregistrées dans `stock_movements`
-//    (type_mouvement = 'SORTIE'), valorisées au prix d'achat produit.
-// Dans tous les cas, seul l'historique enregistré APRÈS la mise en place de
-// ces écritures datées est exploitable : les mouvements de stock antérieurs
-// qui n'ont jamais été journalisés restent invisibles ici, même s'ils sont
-// comptés dans le total global de /finance/summary via l'instantané.
+// Les rapports et le résumé global utilisent les mêmes écritures d'encaissement
+// et de sortie. Les mouvements de stock ne sont pas des dépenses de trésorerie.
 
 const { pool } = require('../config/db');
 const { DEPARTMENTS, normaliseModule } = require('./financeModel');
@@ -47,39 +26,20 @@ async function buildMonthlyBuckets({ year } = {}) {
   const yearFilter = Number.isInteger(year) ? 'AND YEAR(created_at) = ?' : '';
   const yearParams = Number.isInteger(year) ? [year] : [];
 
-  // 1) CA des modules pilotés par la table `orders` (Restaurant, ...).
-  //    Le Bar est exclu ici : son CA transite par financial_transactions (cf. financialSummary()).
-  const [orders] = await pool.query(
-    `SELECT source_module AS module, YEAR(created_at) AS annee, MONTH(created_at) AS mois,
-            COALESCE(SUM(montant_total), 0) AS montant
-     FROM orders
-     WHERE UPPER(COALESCE(statut, '')) IN ('PAYEE', 'PAYE')
-       AND UPPER(COALESCE(source_module, '')) <> 'BAR'
-       AND created_at IS NOT NULL
-       ${yearFilter}
-     GROUP BY source_module, YEAR(created_at), MONTH(created_at)`,
-    yearParams
-  );
-  orders.forEach((row) => {
-    const department = normaliseModule(row.module);
-    if (!department) return;
-    getBucket(department, row.annee, row.mois).ca += Number(row.montant) || 0;
-  });
-
-  // 2) CA (ENTREE) et charges (SORTIE) portés directement par le grand livre
-  //    financier : Hébergement, Hôtel, Bar, SPA.
-  //    Note : contrairement à financialSummary(), on NE filtre PAS les lignes
-  //    HEBERGEMENT-STOCK-ADD-% ici. Ce filtre existe côté résumé global pour
-  //    éviter un double comptage avec la valorisation instantanée du stock
-  //    restant (hebergement_stock) ; cette ventilation mensuelle ne calcule
-  //    aucune valorisation de ce type, donc ces achats de stock datés sont au
-  //    contraire la seule source fiable de charges mensuelles pour Hébergement.
+  // 1) Le grand livre est la source principale pour les encaissements.
+  //    CREDIT, GRATUIT et OFFERT ne représentent pas de trésorerie reçue.
   const [ledger] = await pool.query(
     `SELECT UPPER(module) AS module, type_flux, YEAR(created_at) AS annee, MONTH(created_at) AS mois,
             COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
-     WHERE UPPER(module) IN ('HEBERGEMENT', 'HOTEL', 'BAR', 'SPA')
-       AND (UPPER(module) NOT IN ('HEBERGEMENT', 'HOTEL') OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('CREDIT', 'GRATUIT'))
+     WHERE UPPER(module) IN ('RESTAURANT', 'HEBERGEMENT', 'HOTEL', 'BAR', 'SPA')
+       AND (
+         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+         OR (
+           UPPER(COALESCE(type_flux, '')) LIKE 'ENTREE%'
+           AND UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'OFFERT', 'CHAMBRE', 'MULTI')
+         )
+       )
        AND created_at IS NOT NULL
        ${yearFilter}
      GROUP BY UPPER(module), type_flux, YEAR(created_at), MONTH(created_at)`,
@@ -92,31 +52,93 @@ async function buildMonthlyBuckets({ year } = {}) {
     const bucket = getBucket(department, row.annee, row.mois);
     if (flux.startsWith('ENTREE')) {
       bucket.ca += Number(row.montant) || 0;
-    } else if (department !== 'hotel' && flux.startsWith('SORTIE')) {
-      // Les sorties Hôtel ne sont pas tenues dans le grand livre (voir financialSummary()).
+    } else if (flux.startsWith('SORTIE')) {
       bucket.charges += Number(row.montant) || 0;
     }
   });
 
-  // 3) Charges issues de la consommation de stock (toutes localisations),
-  //    seule source datée disponible pour valoriser des sorties mensuelles.
-  const [stockMovements] = await pool.query(
-    `SELECT sl.nom AS module, YEAR(sm.created_at) AS annee, MONTH(sm.created_at) AS mois,
-            COALESCE(SUM(sm.quantite * COALESCE(p.prix_achat, 0)), 0) AS montant
-     FROM stock_movements sm
-     JOIN products p ON p.id = sm.product_id
-     JOIN stock_locations sl ON sl.id = sm.location_id
-     WHERE UPPER(sm.type_mouvement) = 'SORTIE'
-       AND sm.created_at IS NOT NULL
-       ${yearFilter.replace('created_at', 'sm.created_at')}
-     GROUP BY sl.id, sl.nom, YEAR(sm.created_at), MONTH(sm.created_at)`,
+  // Legacy restaurant payments without a matching ledger row.
+  const [paymentColumns] = await pool.query('SHOW COLUMNS FROM payments');
+  const paymentDate = paymentColumns.some((column) => column.Field === 'date_paiement')
+    ? 'COALESCE(p.date_paiement, o.created_at)'
+    : 'o.created_at';
+  const paymentYearFilter = Number.isInteger(year) ? `AND YEAR(${paymentDate}) = ?` : '';
+  const [unlinkedRestaurantPayments] = await pool.query(
+    `SELECT YEAR(${paymentDate}) AS annee, MONTH(${paymentDate}) AS mois,
+            COALESCE(SUM(p.montant), 0) AS montant
+       FROM orders o
+       INNER JOIN payments p ON p.order_id = o.id
+      WHERE UPPER(COALESCE(o.source_module, '')) = 'RESTAURANT'
+        AND UPPER(COALESCE(o.statut, '')) IN ('PAYEE', 'PAYE')
+        AND UPPER(COALESCE(p.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+        AND ${paymentDate} IS NOT NULL
+        ${paymentYearFilter}
+        AND NOT EXISTS (
+          SELECT 1 FROM financial_transactions ft
+           WHERE UPPER(ft.module) = 'RESTAURANT'
+             AND UPPER(COALESCE(ft.type_flux, '')) LIKE 'ENTREE%'
+             AND ft.reference_id = o.id
+        )
+      GROUP BY YEAR(${paymentDate}), MONTH(${paymentDate})`,
     yearParams
   );
-  stockMovements.forEach((row) => {
-    const department = normaliseModule(row.module);
-    if (!department) return;
-    getBucket(department, row.annee, row.mois).charges += Number(row.montant) || 0;
+  unlinkedRestaurantPayments.forEach((row) => {
+    getBucket('restaurant', row.annee, row.mois).ca += Number(row.montant) || 0;
   });
+
+  // Completed legacy reservations are dated by checkout; only the amount
+  // actually collected is included.
+  const reservationYearFilter = Number.isInteger(year) ? 'AND YEAR(r.date_depart) = ?' : '';
+  const [unlinkedHotelReservations] = await pool.query(
+    `SELECT YEAR(r.date_depart) AS annee, MONTH(r.date_depart) AS mois,
+            COALESCE(SUM(r.montant_encaisse), 0) AS montant
+       FROM reservations r
+      WHERE UPPER(COALESCE(r.statut, '')) = 'TERMINEE'
+        AND r.date_depart IS NOT NULL
+        ${reservationYearFilter}
+        AND NOT EXISTS (
+          SELECT 1 FROM reservation_payments rp WHERE rp.reservation_id = r.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM financial_transactions ft
+           WHERE ft.ref_flux_global IN (
+             CONCAT('HOTEL-RESERVATION-', r.id),
+             CONCAT('HEBERGEMENT-RESERVATION-', r.id)
+           )
+        )
+      GROUP BY YEAR(r.date_depart), MONTH(r.date_depart)`,
+    yearParams
+  );
+  unlinkedHotelReservations.forEach((row) => {
+    getBucket('hotel', row.annee, row.mois).ca += Number(row.montant) || 0;
+  });
+
+  const [[barOrdersTable]] = await pool.query("SHOW TABLES LIKE 'bar_orders'");
+  if (barOrdersTable) {
+    const barYearFilter = Number.isInteger(year) ? 'AND YEAR(bo.created_at) = ?' : '';
+    const [barOrders] = await pool.query(
+      `SELECT YEAR(bo.created_at) AS annee, MONTH(bo.created_at) AS mois,
+              COALESCE(SUM(bo.montant_total), 0) AS montant
+         FROM bar_orders bo
+        WHERE UPPER(COALESCE(bo.statut, '')) = 'ENCAISSEE'
+          AND UPPER(COALESCE(bo.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+          AND bo.created_at IS NOT NULL
+          ${barYearFilter}
+          AND NOT EXISTS (
+            SELECT 1 FROM financial_transactions ft
+             WHERE UPPER(ft.module) = 'BAR'
+               AND (
+                 ft.ref_flux_global = CONCAT('BAR-ORDER-', bo.id)
+                 OR ft.ref_flux_global LIKE CONCAT('BAR-ORDER-', bo.id, '-INVOICE-%')
+               )
+          )
+        GROUP BY YEAR(bo.created_at), MONTH(bo.created_at)`,
+      yearParams
+    );
+    barOrders.forEach((row) => {
+      getBucket('bar', row.annee, row.mois).ca += Number(row.montant) || 0;
+    });
+  }
 
   return buckets;
 }
@@ -175,6 +197,8 @@ async function periodDepartmentBreakdown({ period, department, startDate, endDat
   const periodEnd = period === 'daily'
     ? (column) => `DATE(${column})`
     : (column) => `DATE_ADD(${periodStart(column)}, INTERVAL 6 DAY)`;
+  const formattedPeriodStart = (column) => `DATE_FORMAT(${periodStart(column)}, '%Y-%m-%d')`;
+  const formattedPeriodEnd = (column) => `DATE_FORMAT(${periodEnd(column)}, '%Y-%m-%d')`;
   const dateFilter = (column) => `${column} >= ? AND ${column} < DATE_ADD(?, INTERVAL 1 DAY)`;
   const keyFor = (module, start) => `${module}|${start}`;
   const buckets = new Map();
@@ -184,29 +208,20 @@ async function periodDepartmentBreakdown({ period, department, startDate, endDat
     return buckets.get(key);
   };
 
-  const [orders] = await pool.query(
-    `SELECT source_module AS module, DATE_FORMAT(${periodStart('created_at')}, '%Y-%m-%d') AS period_start,
-            DATE_FORMAT(${periodEnd('created_at')}, '%Y-%m-%d') AS period_end, COALESCE(SUM(montant_total), 0) AS montant
-     FROM orders
-     WHERE UPPER(COALESCE(statut, '')) IN ('PAYEE', 'PAYE')
-       AND UPPER(COALESCE(source_module, '')) <> 'BAR'
-       AND created_at IS NOT NULL AND ${dateFilter('created_at')}
-     GROUP BY source_module, ${periodStart('created_at')}, ${periodEnd('created_at')}`,
-    [startDate, endDate]
-  );
-  orders.forEach((row) => {
-    const module = normaliseModule(row.module);
-    if (module) getBucket(module, row.period_start, row.period_end).ca += Number(row.montant) || 0;
-  });
-
   const [ledger] = await pool.query(
-    `SELECT UPPER(module) AS module, type_flux, DATE_FORMAT(${periodStart('created_at')}, '%Y-%m-%d') AS period_start,
-            DATE_FORMAT(${periodEnd('created_at')}, '%Y-%m-%d') AS period_end, COALESCE(SUM(montant), 0) AS montant
+    `SELECT UPPER(module) AS module, type_flux, ${formattedPeriodStart('created_at')} AS period_start,
+            ${formattedPeriodEnd('created_at')} AS period_end, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
-     WHERE UPPER(module) IN ('HEBERGEMENT', 'HOTEL', 'BAR', 'SPA')
-       AND (UPPER(module) NOT IN ('HEBERGEMENT', 'HOTEL') OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('CREDIT', 'GRATUIT'))
+     WHERE UPPER(module) IN ('RESTAURANT', 'HEBERGEMENT', 'HOTEL', 'BAR', 'SPA')
+       AND (
+         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+         OR (
+           UPPER(COALESCE(type_flux, '')) LIKE 'ENTREE%'
+           AND UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'OFFERT', 'CHAMBRE', 'MULTI')
+         )
+       )
        AND created_at IS NOT NULL AND ${dateFilter('created_at')}
-     GROUP BY UPPER(module), type_flux, ${periodStart('created_at')}, ${periodEnd('created_at')}`,
+     GROUP BY UPPER(module), type_flux, ${formattedPeriodStart('created_at')}, ${formattedPeriodEnd('created_at')}`,
     [startDate, endDate]
   );
   ledger.forEach((row) => {
@@ -215,25 +230,88 @@ async function periodDepartmentBreakdown({ period, department, startDate, endDat
     const bucket = getBucket(module, row.period_start, row.period_end);
     const flux = String(row.type_flux || '').toUpperCase();
     if (flux.startsWith('ENTREE')) bucket.ca += Number(row.montant) || 0;
-    else if (module !== 'hotel' && flux.startsWith('SORTIE')) bucket.charges += Number(row.montant) || 0;
+    else if (flux.startsWith('SORTIE')) bucket.charges += Number(row.montant) || 0;
   });
 
-  const [stockMovements] = await pool.query(
-    `SELECT sl.nom AS module, DATE_FORMAT(${periodStart('sm.created_at')}, '%Y-%m-%d') AS period_start,
-            DATE_FORMAT(${periodEnd('sm.created_at')}, '%Y-%m-%d') AS period_end,
-            COALESCE(SUM(sm.quantite * COALESCE(p.prix_achat, 0)), 0) AS montant
-     FROM stock_movements sm
-     JOIN products p ON p.id = sm.product_id
-     JOIN stock_locations sl ON sl.id = sm.location_id
-     WHERE UPPER(sm.type_mouvement) = 'SORTIE'
-       AND sm.created_at IS NOT NULL AND ${dateFilter('sm.created_at')}
-     GROUP BY sl.id, sl.nom, ${periodStart('sm.created_at')}, ${periodEnd('sm.created_at')}`,
+  const [paymentColumns] = await pool.query('SHOW COLUMNS FROM payments');
+  const paymentDate = paymentColumns.some((column) => column.Field === 'date_paiement')
+    ? 'COALESCE(p.date_paiement, o.created_at)'
+    : 'o.created_at';
+  const [unlinkedRestaurantPayments] = await pool.query(
+    `SELECT ${formattedPeriodStart(paymentDate)} AS period_start,
+            ${formattedPeriodEnd(paymentDate)} AS period_end,
+            COALESCE(SUM(p.montant), 0) AS montant
+       FROM orders o
+       INNER JOIN payments p ON p.order_id = o.id
+      WHERE UPPER(COALESCE(o.source_module, '')) = 'RESTAURANT'
+        AND UPPER(COALESCE(o.statut, '')) IN ('PAYEE', 'PAYE')
+        AND UPPER(COALESCE(p.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+        AND ${paymentDate} IS NOT NULL
+        AND ${dateFilter(paymentDate)}
+        AND NOT EXISTS (
+          SELECT 1 FROM financial_transactions ft
+           WHERE UPPER(ft.module) = 'RESTAURANT'
+             AND UPPER(COALESCE(ft.type_flux, '')) LIKE 'ENTREE%'
+             AND ft.reference_id = o.id
+        )
+      GROUP BY ${formattedPeriodStart(paymentDate)}, ${formattedPeriodEnd(paymentDate)}`,
     [startDate, endDate]
   );
-  stockMovements.forEach((row) => {
-    const module = normaliseModule(row.module);
-    if (module) getBucket(module, row.period_start, row.period_end).charges += Number(row.montant) || 0;
+  unlinkedRestaurantPayments.forEach((row) => {
+    getBucket('restaurant', row.period_start, row.period_end).ca += Number(row.montant) || 0;
   });
+
+  const [unlinkedHotelReservations] = await pool.query(
+    `SELECT ${formattedPeriodStart('r.date_depart')} AS period_start,
+            ${formattedPeriodEnd('r.date_depart')} AS period_end,
+            COALESCE(SUM(r.montant_encaisse), 0) AS montant
+       FROM reservations r
+      WHERE UPPER(COALESCE(r.statut, '')) = 'TERMINEE'
+        AND r.date_depart IS NOT NULL
+        AND ${dateFilter('r.date_depart')}
+        AND NOT EXISTS (
+          SELECT 1 FROM reservation_payments rp WHERE rp.reservation_id = r.id
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM financial_transactions ft
+           WHERE ft.ref_flux_global IN (
+             CONCAT('HOTEL-RESERVATION-', r.id),
+             CONCAT('HEBERGEMENT-RESERVATION-', r.id)
+           )
+        )
+      GROUP BY ${formattedPeriodStart('r.date_depart')}, ${formattedPeriodEnd('r.date_depart')}`,
+    [startDate, endDate]
+  );
+  unlinkedHotelReservations.forEach((row) => {
+    getBucket('hotel', row.period_start, row.period_end).ca += Number(row.montant) || 0;
+  });
+
+  const [[barOrdersTable]] = await pool.query("SHOW TABLES LIKE 'bar_orders'");
+  if (barOrdersTable) {
+    const [barOrders] = await pool.query(
+      `SELECT ${formattedPeriodStart('bo.created_at')} AS period_start,
+              ${formattedPeriodEnd('bo.created_at')} AS period_end,
+              COALESCE(SUM(bo.montant_total), 0) AS montant
+         FROM bar_orders bo
+        WHERE UPPER(COALESCE(bo.statut, '')) = 'ENCAISSEE'
+          AND UPPER(COALESCE(bo.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+          AND bo.created_at IS NOT NULL
+          AND ${dateFilter('bo.created_at')}
+          AND NOT EXISTS (
+            SELECT 1 FROM financial_transactions ft
+             WHERE UPPER(ft.module) = 'BAR'
+               AND (
+                 ft.ref_flux_global = CONCAT('BAR-ORDER-', bo.id)
+                 OR ft.ref_flux_global LIKE CONCAT('BAR-ORDER-', bo.id, '-INVOICE-%')
+               )
+          )
+        GROUP BY ${formattedPeriodStart('bo.created_at')}, ${formattedPeriodEnd('bo.created_at')}`,
+      [startDate, endDate]
+    );
+    barOrders.forEach((row) => {
+      getBucket('bar', row.period_start, row.period_end).ca += Number(row.montant) || 0;
+    });
+  }
 
   return [...buckets.values()]
     .filter((row) => !normalisedDepartment || row.department === normalisedDepartment)

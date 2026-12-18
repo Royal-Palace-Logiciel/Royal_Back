@@ -1,5 +1,6 @@
 // controllers/financeReportingController.js
 const reporting = require('../models/financeReportingModel');
+const { normaliseModule, DEPARTMENTS } = require('../models/financeModel');
 const ApiError = require('../utils/ApiError');
 const { ok } = require('../utils/apiResponse');
 
@@ -39,17 +40,16 @@ async function periodBreakdownHandler(req, res) {
   if (!isValidDate(startDate) || !isValidDate(endDate) || startDate > endDate) {
     throw ApiError.badRequest('startDate et endDate doivent être des dates valides au format AAAA-MM-JJ');
   }
-  try {
-    const rows = await reporting.periodDepartmentBreakdown({
-      period,
-      department: department || undefined,
-      startDate,
-      endDate,
-    });
-    return ok(res, rows);
-  } catch (err) {
-    throw ApiError.badRequest(err.message);
+  if (department && !normaliseModule(department)) {
+    throw ApiError.badRequest(`Département inconnu: "${department}" (attendus: ${DEPARTMENTS.join(', ')})`);
   }
+  const rows = await reporting.periodDepartmentBreakdown({
+    period,
+    department: department || undefined,
+    startDate,
+    endDate,
+  });
+  return ok(res, rows);
 }
 
 module.exports = { monthlyBreakdownHandler, departmentMonthHandler, periodBreakdownHandler };

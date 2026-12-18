@@ -38,9 +38,7 @@ async function findFinancialTransactionsWithDetails(options = {}) {
                 AND ft.ref_flux_global LIKE '%RESERVATION-%'
                LEFT JOIN clients c ON c.id = r.client_id
                LEFT JOIN rooms room ON room.id = r.room_id`;
-  const filters = ["(COALESCE(ft.ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR r.id IS NOT NULL)"];
-  if (whereSql) filters.push(whereSql.replace(/^WHERE\s*/i, ''));
-  sql += ` WHERE ${filters.join(' AND ')}`;
+  if (whereSql) sql += ` ${whereSql}`;
   sql += ` ORDER BY ${orderBy}`;
   const values = [...whereValues];
   if (limit !== undefined) {
@@ -133,17 +131,15 @@ async function clientFinancialStatement(clientId) {
   return rows;
 }
 
-// Indicateurs opérationnels : les commandes représentent les revenus et la
-// valeur du stock disponible représente les sorties du module. Les achats ne
-// sont volontairement pas additionnés ici, sinon la valeur du stock serait
-// comptée deux fois.
+// Les revenus et les sorties proviennent des opérations financières. La valeur
+// du stock restant est une mesure distincte et ne réduit pas le solde.
 async function financialSummary() {
   const modules = new Map([
-    ['hebergement', { module: 'hebergement', entrees: 0, sorties: 0 }],
-    ['hotel', { module: 'hotel', entrees: 0, sorties: 0 }],
-    ['restaurant', { module: 'restaurant', entrees: 0, sorties: 0 }],
-    ['bar', { module: 'bar', entrees: 0, sorties: 0 }],
-    ['spa', { module: 'spa', entrees: 0, sorties: 0 }],
+    ['hebergement', { module: 'hebergement', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['hotel', { module: 'hotel', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['restaurant', { module: 'restaurant', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['bar', { module: 'bar', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['spa', { module: 'spa', entrees: 0, sorties: 0, valeurStock: 0 }],
   ]);
   const add = (module, field, amount) => {
     const key = normaliseModule(module);
@@ -152,23 +148,53 @@ async function financialSummary() {
     summary[field] += Number(amount) || 0;
   };
 
-  const [orders] = await pool.query(
-    `SELECT source_module AS module, COALESCE(SUM(montant_total), 0) AS montant
-     FROM orders
-      WHERE UPPER(COALESCE(statut, '')) IN ('PAYEE', 'PAYE')
-        AND UPPER(COALESCE(source_module, '')) <> 'BAR'
-     GROUP BY source_module`
+  const [restaurantTransactions] = await pool.query(
+    `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
+     FROM financial_transactions
+     WHERE UPPER(module) = 'RESTAURANT'
+       AND (
+         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+         OR (
+           UPPER(COALESCE(type_flux, '')) LIKE 'ENTREE%'
+           AND UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+         )
+       )
+     GROUP BY type_flux`
   );
-  orders.forEach((row) => add(row.module, 'entrees', row.montant));
+  restaurantTransactions.forEach((row) => {
+    const flux = String(row.type_flux || '').toUpperCase();
+    if (flux.startsWith('ENTREE')) add('restaurant', 'entrees', row.montant);
+    else if (flux.startsWith('SORTIE')) add('restaurant', 'sorties', row.montant);
+  });
 
-  // Les flux Hébergement et Hôtel sont enregistrés directement dans le
-  // grand livre financier (réservations et consommations minibar).
+  // Recover legacy Restaurant payments only when they have no matching ledger
+  // entry. Order totals alone are not sufficient to prove that money was collected.
+  const [unlinkedRestaurantPayments] = await pool.query(
+    `SELECT COALESCE(SUM(p.montant), 0) AS montant
+       FROM orders o
+       INNER JOIN payments p ON p.order_id = o.id
+      WHERE UPPER(COALESCE(o.source_module, '')) = 'RESTAURANT'
+        AND UPPER(COALESCE(o.statut, '')) IN ('PAYEE', 'PAYE')
+        AND UPPER(COALESCE(p.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+        AND NOT EXISTS (
+          SELECT 1
+            FROM financial_transactions ft
+           WHERE UPPER(ft.module) = 'RESTAURANT'
+             AND UPPER(COALESCE(ft.type_flux, '')) LIKE 'ENTREE%'
+             AND ft.reference_id = o.id
+        )`
+  );
+  add('restaurant', 'entrees', unlinkedRestaurantPayments[0]?.montant);
+
+  // Les encaissements Hébergement et Hôtel sont enregistrés dans le grand livre.
   const [hotelTransactions] = await pool.query(
     `SELECT UPPER(module) AS module, type_flux, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
      WHERE UPPER(module) IN ('HEBERGEMENT', 'HOTEL')
-       AND (UPPER(module) NOT IN ('HEBERGEMENT', 'HOTEL') OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('CREDIT', 'GRATUIT'))
-       AND COALESCE(ref_flux_global, '') NOT LIKE 'HEBERGEMENT-STOCK-ADD-%'
+       AND (
+         UPPER(COALESCE(type_flux, '')) NOT LIKE 'ENTREE%'
+         OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+       )
        AND (COALESCE(ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR EXISTS (
          SELECT 1 FROM reservations r WHERE r.id = financial_transactions.reference_id
        ))
@@ -178,37 +204,15 @@ async function financialSummary() {
     const module = String(row.module).toLowerCase();
     if (String(row.type_flux || '').toUpperCase().startsWith('ENTREE')) {
       add(module, 'entrees', row.montant);
-    } else if (module !== 'hotel' && String(row.type_flux || '').toUpperCase().startsWith('SORTIE')) {
+    } else if (String(row.type_flux || '').toUpperCase().startsWith('SORTIE')) {
       add(module, 'sorties', row.montant);
     }
   });
 
-  // Older minibar consumptions may have been recorded through the legacy CRUD
-  // endpoint, which did not create the matching HOTEL / ENTREE ledger row.
-  // Count only those missing ledger rows to restore the Finance total without
-  // double-counting the transactions created by the current minibar flow.
-  const [unlinkedMinibarConsumptions] = await pool.query(
-    `SELECT COALESCE(SUM(mc.montant), 0) AS montant
-       FROM minibar_consumptions mc
-      WHERE NOT EXISTS (
-        SELECT 1
-          FROM financial_transactions ft
-         WHERE UPPER(ft.module) = 'HOTEL'
-           AND (
-             ft.ref_flux_global = CONCAT('HOTEL-MINIBAR-', mc.id)
-             OR (
-               ft.reference_id = mc.id
-               AND ft.description LIKE 'Consommation minibar #%'
-             )
-           )
-      )`
-  );
-  add('hotel', 'entrees', unlinkedMinibarConsumptions[0]?.montant);
-
   // Same recovery for reservations already marked completed before the
   // reservation-to-finance synchronization existed.
   const [unlinkedHotelReservations] = await pool.query(
-    `SELECT COALESCE(SUM(r.montant_total), 0) AS montant
+    `SELECT COALESCE(SUM(r.montant_encaisse), 0) AS montant
        FROM reservations r
       WHERE UPPER(COALESCE(r.statut, '')) = 'TERMINEE'
         AND NOT EXISTS (
@@ -232,10 +236,14 @@ async function financialSummary() {
       `SELECT COALESCE(SUM(montant_total), 0) AS montant
         FROM bar_orders bo
         WHERE UPPER(COALESCE(bo.statut, '')) = 'ENCAISSEE'
+          AND UPPER(COALESCE(bo.moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
           AND NOT EXISTS (
             SELECT 1 FROM financial_transactions ft
-            WHERE ft.module = 'BAR'
-              AND ft.ref_flux_global = CONCAT('BAR-ORDER-', bo.id)
+            WHERE UPPER(ft.module) = 'BAR'
+              AND (
+                ft.ref_flux_global = CONCAT('BAR-ORDER-', bo.id)
+                OR ft.ref_flux_global LIKE CONCAT('BAR-ORDER-', bo.id, '-INVOICE-%')
+              )
           )`
     );
     add('bar', 'entrees', barOrders[0]?.montant);
@@ -247,9 +255,12 @@ async function financialSummary() {
     `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
      WHERE UPPER(module) = 'BAR'
-       AND NOT (
+       AND (
          UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
-         AND COALESCE(ref_flux_global, '') LIKE 'BAR-ORDER-%-STOCK'
+         OR (
+           UPPER(COALESCE(type_flux, '')) LIKE 'ENTREE%'
+           AND UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'MULTI')
+         )
        )
      GROUP BY type_flux`
   );
@@ -264,6 +275,13 @@ async function financialSummary() {
     `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
      WHERE UPPER(module) = 'SPA'
+       AND (
+         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+         OR (
+           UPPER(COALESCE(type_flux, '')) LIKE 'ENTREE%'
+           AND UPPER(COALESCE(moyen_paiement, '')) NOT IN ('', 'CREDIT', 'GRATUIT', 'OFFERT', 'CHAMBRE', 'MULTI')
+         )
+       )
      GROUP BY type_flux`
   );
   spaTransactions.forEach((row) => {
@@ -280,12 +298,10 @@ async function financialSummary() {
      GROUP BY sl.id, sl.nom`
   );
   stockValues.forEach((row) => {
-    if (normaliseModule(row.module) === 'bar') return;
-    add(row.module, 'sorties', row.montant);
+    add(row.module, 'valeurStock', row.montant);
   });
 
-  // Le stock Hébergement utilise ses propres tables et doit être valorisé
-  // avec le prix défini sur chaque produit.
+  // Le stock Hébergement historique utilise ses propres tables.
   const [[hebergementStockTable]] = await pool.query("SHOW TABLES LIKE 'hebergement_stock'");
   const [[hebergementProductsTable]] = await pool.query("SHOW TABLES LIKE 'hebergement_products'");
   if (hebergementStockTable && hebergementProductsTable) {
@@ -294,7 +310,7 @@ async function financialSummary() {
          FROM hebergement_stock hs
          JOIN hebergement_products hp ON hp.id = hs.product_id`
     );
-    add('hebergement', 'sorties', hebergementStockValues[0]?.montant);
+    add('hebergement', 'valeurStock', hebergementStockValues[0]?.montant);
   }
 
   const moduleRows = [...modules.values()].map((row) => ({
@@ -303,10 +319,12 @@ async function financialSummary() {
   }));
   const totalEntrees = moduleRows.reduce((sum, row) => sum + row.entrees, 0);
   const totalSorties = moduleRows.reduce((sum, row) => sum + row.sorties, 0);
+  const totalValeurStock = moduleRows.reduce((sum, row) => sum + row.valeurStock, 0);
   const beneficeNet = totalEntrees - totalSorties;
   return {
     totalEntrees,
     totalSorties,
+    totalValeurStock,
     beneficeNet,
     totalRevenu: totalEntrees,
     totalDepenses: totalSorties,
