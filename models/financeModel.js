@@ -38,9 +38,7 @@ async function findFinancialTransactionsWithDetails(options = {}) {
                 AND ft.ref_flux_global LIKE '%RESERVATION-%'
                LEFT JOIN clients c ON c.id = r.client_id
                LEFT JOIN rooms room ON room.id = r.room_id`;
-  const filters = ["(COALESCE(ft.ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR r.id IS NOT NULL)"];
-  if (whereSql) filters.push(whereSql.replace(/^WHERE\s*/i, ''));
-  sql += ` WHERE ${filters.join(' AND ')}`;
+  if (whereSql) sql += ` ${whereSql}`;
   sql += ` ORDER BY ${orderBy}`;
   const values = [...whereValues];
   if (limit !== undefined) {
