@@ -42,7 +42,6 @@ const groups = [
       ['Bocal à breffe', 2],
       ['Bocal à Rhum MM', 4],
       ['Bocal à Rhum GM', 4],
-      ['Blender', 1],
     ],
   },
   {
