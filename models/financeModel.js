@@ -133,17 +133,15 @@ async function clientFinancialStatement(clientId) {
   return rows;
 }
 
-// Indicateurs opérationnels : les commandes représentent les revenus et la
-// valeur du stock disponible représente les sorties du module. Les achats ne
-// sont volontairement pas additionnés ici, sinon la valeur du stock serait
-// comptée deux fois.
+// Les revenus et les sorties proviennent des opérations financières. La valeur
+// du stock restant est une mesure distincte et ne réduit pas le solde.
 async function financialSummary() {
   const modules = new Map([
-    ['hebergement', { module: 'hebergement', entrees: 0, sorties: 0 }],
-    ['hotel', { module: 'hotel', entrees: 0, sorties: 0 }],
-    ['restaurant', { module: 'restaurant', entrees: 0, sorties: 0 }],
-    ['bar', { module: 'bar', entrees: 0, sorties: 0 }],
-    ['spa', { module: 'spa', entrees: 0, sorties: 0 }],
+    ['hebergement', { module: 'hebergement', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['hotel', { module: 'hotel', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['restaurant', { module: 'restaurant', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['bar', { module: 'bar', entrees: 0, sorties: 0, valeurStock: 0 }],
+    ['spa', { module: 'spa', entrees: 0, sorties: 0, valeurStock: 0 }],
   ]);
   const add = (module, field, amount) => {
     const key = normaliseModule(module);
@@ -161,6 +159,15 @@ async function financialSummary() {
   );
   orders.forEach((row) => add(row.module, 'entrees', row.montant));
 
+  const [restaurantTransactions] = await pool.query(
+    `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
+     FROM financial_transactions
+     WHERE UPPER(module) = 'RESTAURANT'
+       AND UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
+     GROUP BY type_flux`
+  );
+  restaurantTransactions.forEach((row) => add('restaurant', 'sorties', row.montant));
+
   // Les flux Hébergement et Hôtel sont enregistrés directement dans le
   // grand livre financier (réservations et consommations minibar).
   const [hotelTransactions] = await pool.query(
@@ -168,7 +175,6 @@ async function financialSummary() {
      FROM financial_transactions
      WHERE UPPER(module) IN ('HEBERGEMENT', 'HOTEL')
        AND (UPPER(module) NOT IN ('HEBERGEMENT', 'HOTEL') OR UPPER(COALESCE(moyen_paiement, '')) NOT IN ('CREDIT', 'GRATUIT'))
-       AND COALESCE(ref_flux_global, '') NOT LIKE 'HEBERGEMENT-STOCK-ADD-%'
        AND (COALESCE(ref_flux_global, '') NOT LIKE '%RESERVATION-%' OR EXISTS (
          SELECT 1 FROM reservations r WHERE r.id = financial_transactions.reference_id
        ))
@@ -178,7 +184,7 @@ async function financialSummary() {
     const module = String(row.module).toLowerCase();
     if (String(row.type_flux || '').toUpperCase().startsWith('ENTREE')) {
       add(module, 'entrees', row.montant);
-    } else if (module !== 'hotel' && String(row.type_flux || '').toUpperCase().startsWith('SORTIE')) {
+    } else if (String(row.type_flux || '').toUpperCase().startsWith('SORTIE')) {
       add(module, 'sorties', row.montant);
     }
   });
@@ -247,10 +253,6 @@ async function financialSummary() {
     `SELECT type_flux, COALESCE(SUM(montant), 0) AS montant
      FROM financial_transactions
      WHERE UPPER(module) = 'BAR'
-       AND NOT (
-         UPPER(COALESCE(type_flux, '')) LIKE 'SORTIE%'
-         AND COALESCE(ref_flux_global, '') LIKE 'BAR-ORDER-%-STOCK'
-       )
      GROUP BY type_flux`
   );
   barTransactions.forEach((row) => {
@@ -280,12 +282,10 @@ async function financialSummary() {
      GROUP BY sl.id, sl.nom`
   );
   stockValues.forEach((row) => {
-    if (normaliseModule(row.module) === 'bar') return;
-    add(row.module, 'sorties', row.montant);
+    add(row.module, 'valeurStock', row.montant);
   });
 
-  // Le stock Hébergement utilise ses propres tables et doit être valorisé
-  // avec le prix défini sur chaque produit.
+  // Le stock Hébergement historique utilise ses propres tables.
   const [[hebergementStockTable]] = await pool.query("SHOW TABLES LIKE 'hebergement_stock'");
   const [[hebergementProductsTable]] = await pool.query("SHOW TABLES LIKE 'hebergement_products'");
   if (hebergementStockTable && hebergementProductsTable) {
@@ -294,7 +294,7 @@ async function financialSummary() {
          FROM hebergement_stock hs
          JOIN hebergement_products hp ON hp.id = hs.product_id`
     );
-    add('hebergement', 'sorties', hebergementStockValues[0]?.montant);
+    add('hebergement', 'valeurStock', hebergementStockValues[0]?.montant);
   }
 
   const moduleRows = [...modules.values()].map((row) => ({
@@ -303,10 +303,12 @@ async function financialSummary() {
   }));
   const totalEntrees = moduleRows.reduce((sum, row) => sum + row.entrees, 0);
   const totalSorties = moduleRows.reduce((sum, row) => sum + row.sorties, 0);
+  const totalValeurStock = moduleRows.reduce((sum, row) => sum + row.valeurStock, 0);
   const beneficeNet = totalEntrees - totalSorties;
   return {
     totalEntrees,
     totalSorties,
+    totalValeurStock,
     beneficeNet,
     totalRevenu: totalEntrees,
     totalDepenses: totalSorties,

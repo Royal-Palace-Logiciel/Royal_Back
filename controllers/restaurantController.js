@@ -723,7 +723,7 @@ async function restaurantStockHandler(req, res) {
   const sourceModule = req.query.type_produit === 'CONSOMMABLE' ? 'RESTAURANT_EXTRA' : 'RESTAURANT';
   const stockParams = hasLocation ? [locationId, locationId] : [];
   const [rows] = await pool.query(
-    `SELECT s.id, p.id AS product_id, sl.id AS location_id, COALESCE(s.quantite, 0) AS quantite,
+    `SELECT s.id, s.seuil_minimum, p.id AS product_id, sl.id AS location_id, COALESCE(s.quantite, 0) AS quantite,
             p.nom AS product_nom, p.unite, p.code, p.type_produit,
             p.prix_achat, p.prix_vente, p.category_id, p.subcategory_id,
             c.nom AS category_nom, sc.nom AS subcategory_nom,

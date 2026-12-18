@@ -5,13 +5,10 @@
 // financialSummary() mais ajoute la dimension temporelle (année/mois), sans
 // modifier la logique ni les routes existantes du résumé global.
 //
-// Limite connue : financialSummary() valorise les "sorties" Bar et Hébergement
-// à partir d'un instantané du stock actuel (bar_stock / hebergement_stock),
-// qui n'a pas de dimension temporelle. Cette ventilation mensuelle utilise
-// à la place des sources datées :
+// La valeur du stock restant renvoyée par financialSummary() est séparée des
+// sorties. Cette ventilation mensuelle utilise des sources datées :
 //  - Hébergement : les achats de stock déjà enregistrés dans le grand livre
-//    (financial_transactions, ref HEBERGEMENT-STOCK-ADD-%), exclus du résumé
-//    global pour éviter un double comptage avec l'instantané, mais inclus ici.
+//    (financial_transactions, ref HEBERGEMENT-STOCK-ADD-%).
 //  - Bar : une écriture SORTIE est désormais créée dans financial_transactions
 //    au moment où bar_stock est décrémenté (voir models/barOrder.model.js,
 //    ref BAR-ORDER-<id>-STOCK). Avant ce correctif, aucune trace datée
@@ -21,8 +18,7 @@
 //    (type_mouvement = 'SORTIE'), valorisées au prix d'achat produit.
 // Dans tous les cas, seul l'historique enregistré APRÈS la mise en place de
 // ces écritures datées est exploitable : les mouvements de stock antérieurs
-// qui n'ont jamais été journalisés restent invisibles ici, même s'ils sont
-// comptés dans le total global de /finance/summary via l'instantané.
+// qui n'ont jamais été journalisés restent invisibles ici.
 
 const { pool } = require('../config/db');
 const { DEPARTMENTS, normaliseModule } = require('./financeModel');
@@ -68,12 +64,7 @@ async function buildMonthlyBuckets({ year } = {}) {
 
   // 2) CA (ENTREE) et charges (SORTIE) portés directement par le grand livre
   //    financier : Hébergement, Hôtel, Bar, SPA.
-  //    Note : contrairement à financialSummary(), on NE filtre PAS les lignes
-  //    HEBERGEMENT-STOCK-ADD-% ici. Ce filtre existe côté résumé global pour
-  //    éviter un double comptage avec la valorisation instantanée du stock
-  //    restant (hebergement_stock) ; cette ventilation mensuelle ne calcule
-  //    aucune valorisation de ce type, donc ces achats de stock datés sont au
-  //    contraire la seule source fiable de charges mensuelles pour Hébergement.
+  //    La valeur du stock restant est renvoyée séparément par le résumé global.
   const [ledger] = await pool.query(
     `SELECT UPPER(module) AS module, type_flux, YEAR(created_at) AS annee, MONTH(created_at) AS mois,
             COALESCE(SUM(montant), 0) AS montant
@@ -93,7 +84,7 @@ async function buildMonthlyBuckets({ year } = {}) {
     if (flux.startsWith('ENTREE')) {
       bucket.ca += Number(row.montant) || 0;
     } else if (department !== 'hotel' && flux.startsWith('SORTIE')) {
-      // Les sorties Hôtel ne sont pas tenues dans le grand livre (voir financialSummary()).
+      // Pour l'Hôtel, les charges de stock sont calculées depuis stock_movements ci-dessous.
       bucket.charges += Number(row.montant) || 0;
     }
   });
