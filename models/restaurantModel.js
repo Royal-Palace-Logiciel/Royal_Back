@@ -59,6 +59,9 @@ async function ensureRestaurantSchema() {
       if (!orderItemColumns.some((column) => column.Field === 'cuisson')) {
         await pool.query('ALTER TABLE order_items ADD COLUMN cuisson VARCHAR(50) NULL AFTER prix_unitaire');
       }
+      if (!orderItemColumns.some((column) => column.Field === 'offert')) {
+        await pool.query('ALTER TABLE order_items ADD COLUMN offert TINYINT(1) NOT NULL DEFAULT 0 AFTER cuisson');
+      }
       await pool.query(`
         CREATE TABLE IF NOT EXISTS restaurant_product_accompaniments (
           id BIGINT UNSIGNED NOT NULL AUTO_INCREMENT,
@@ -166,7 +169,7 @@ function restaurantOrderScope(whereSql = '') {
 
 const OrderItems = createCrudModel({
   table: 'order_items', pk: 'id',
-  fields: ['order_id', 'product_id', 'quantite', 'prix_unitaire', 'cuisson'],
+  fields: ['order_id', 'product_id', 'quantite', 'prix_unitaire', 'cuisson', 'offert'],
   sortable: ['id'],
 });
 
@@ -187,7 +190,7 @@ const RestaurantSessions = createCrudModel({
 // --- Logique métier -------------------------------------------------------
 
 // Crée une commande + ses lignes, calcule le montant_total automatiquement.
-async function createOrderWithItems({ clientId, tableId, items, supplements = [], notes, locationType, specialPersonName }) {
+async function createOrderWithItems({ clientId, tableId, items, notes, locationType, specialPersonName }) {
   await ensureRestaurantSchema();
   await stock.ensureStockSchema();
   return withTransaction(async (conn) => {
@@ -209,56 +212,17 @@ async function createOrderWithItems({ clientId, tableId, items, supplements = []
     for (const it of items) {
       const quantity = Number(it.quantite);
       await conn.query(
-        `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson)
-         VALUES (?, ?, ?, ?, ?)`,
-        [orderId, it.product_id, quantity, it.prix_unitaire, it.cuisson || null]
+        `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson, offert)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [orderId, it.product_id, quantity, it.prix_unitaire, it.cuisson || null, it.offert ? 1 : 0]
       );
-      const [recipeRows] = await conn.query(
-        `SELECT ri.ingredient_id, ingredient.nom AS ingredient_nom, ri.quantite,
-                COALESCE(ri.unite, ingredient.unite) AS recette_unite, ingredient.unite AS stock_unite
-         FROM recipes r
-         JOIN recipe_items ri ON ri.recipe_id = r.id
-         JOIN products ingredient ON ingredient.id = ri.ingredient_id
-         WHERE r.product_id = ? AND r.id = (SELECT MAX(id) FROM recipes WHERE product_id = ?)
-         ORDER BY r.id DESC, ri.id`,
-        [Number(it.product_id), Number(it.product_id)]
-      );
-      for (const ingredient of recipeRows) {
-        const stockQuantity = convertRecipeQuantity(
-          Number(ingredient.quantite) * quantity,
-          ingredient.recette_unite,
-          ingredient.stock_unite
-        );
-        try {
-          await stock.recordMovement({
-            conn,
-            productId: Number(ingredient.ingredient_id),
-            locationId: Number(restaurantLocation.id),
-            type: 'SORTIE',
-            quantite: stockQuantity,
-            sourceModule: 'RESTAURANT_RECIPE',
-            referenceId: orderId,
-            motif: `Ingrédient utilisé pour la commande restaurant #${orderId}`,
-            allowNegative: false,
-          });
-        } catch (error) {
-          if (/^Stock insuffisant/i.test(error.message || '')) {
-            const details = error.message.replace(/^Stock insuffisant\s*:?\s*/i, '');
-            throw ApiError.badRequest(`Stock insuffisant pour l’ingrédient « ${ingredient.ingredient_nom} » : ${details}`);
-          }
-          throw error;
-        }
-      }
       montantTotal += quantity * Number(it.prix_unitaire);
-
     }
-    const supplementsTotal = await consumeRestaurantExtraStock(conn, {
+    await consumeRestaurantRecipeIngredients(conn, {
       orderId,
       items,
-      supplements,
       locationId: Number(restaurantLocation.id),
     });
-    montantTotal += supplementsTotal;
     await conn.query('UPDATE orders SET montant_total = ? WHERE id = ?', [montantTotal, orderId]);
     const [orderRows] = await conn.query('SELECT * FROM orders WHERE id = ?', [orderId]);
     const [orderSupplements] = await conn.query(
@@ -294,85 +258,53 @@ function convertRecipeQuantity(quantity, recipeUnit, stockUnit) {
   throw ApiError.badRequest(`Unités incompatibles pour un ingrédient : ${recipeUnit} et ${stockUnit}`);
 }
 
-async function consumeRestaurantExtraStock(conn, { orderId, items, supplements, locationId }) {
-  let supplementsTotal = 0;
+async function consumeRestaurantRecipeIngredients(conn, { orderId, items, locationId }) {
   for (const item of items) {
-    const [accompaniments] = await conn.query(
-      `SELECT a.stock_product_id, a.nom, a.quantite_par_plat, p.nom AS stock_product_nom
-       FROM restaurant_product_accompaniments a
-       JOIN products p ON p.id = a.stock_product_id
-       WHERE a.product_id = ? AND p.source_module = 'RESTAURANT_EXTRA'
-         AND p.type_produit = 'CONSOMMABLE' AND p.actif = 1`,
-      [item.product_id]
+    const [recipeRows] = await conn.query(
+      `SELECT ri.ingredient_id, ingredient.nom AS ingredient_nom, ri.quantite,
+              COALESCE(ri.unite, ingredient.unite) AS recette_unite, ingredient.unite AS stock_unite
+       FROM recipes r
+       JOIN recipe_items ri ON ri.recipe_id = r.id
+       JOIN products ingredient ON ingredient.id = ri.ingredient_id
+       WHERE r.product_id = ? AND r.id = (SELECT MAX(id) FROM recipes WHERE product_id = ?)
+       ORDER BY r.id DESC, ri.id`,
+      [Number(item.product_id), Number(item.product_id)]
     );
-    for (const accompaniment of accompaniments) {
+    for (const ingredient of recipeRows) {
+      const stockQuantity = convertRecipeQuantity(
+        Number(ingredient.quantite) * Number(item.quantite),
+        ingredient.recette_unite,
+        ingredient.stock_unite
+      );
       try {
         await stock.recordMovement({
           conn,
-          productId: Number(accompaniment.stock_product_id),
+          productId: Number(ingredient.ingredient_id),
           locationId,
           type: 'SORTIE',
-          quantite: Number(accompaniment.quantite_par_plat) * Number(item.quantite),
-          sourceModule: 'RESTAURANT_ACCOMPANIMENT',
+          quantite: stockQuantity,
+          sourceModule: 'RESTAURANT_RECIPE',
           referenceId: orderId,
-          motif: `Accompagnement « ${accompaniment.stock_product_nom || accompaniment.nom} » utilisé pour la commande restaurant #${orderId}`,
+          motif: `Ingrédient utilisé pour la commande restaurant #${orderId}`,
           allowNegative: false,
         });
       } catch (error) {
         if (/^Stock insuffisant/i.test(error.message || '')) {
-          throw ApiError.badRequest(`Stock insuffisant pour l’accompagnement « ${accompaniment.stock_product_nom || accompaniment.nom} » : ${error.message.replace(/^Stock insuffisant\s*:?\s*/i, '')}`);
+          const details = error.message.replace(/^Stock insuffisant\s*:?\s*/i, '');
+          throw ApiError.badRequest(`Stock insuffisant pour l’ingrédient « ${ingredient.ingredient_nom} » : ${details}`);
         }
         throw error;
       }
     }
   }
-  for (const supplement of supplements) {
-    const [[stockProduct]] = await conn.query(
-      `SELECT id, nom, prix_vente
-       FROM products
-       WHERE id = ? AND source_module = 'RESTAURANT_EXTRA'
-         AND type_produit = 'CONSOMMABLE' AND actif = 1`,
-      [supplement.stock_product_id]
-    );
-    if (!stockProduct) throw ApiError.badRequest('Un supplément sélectionné n’est pas un article de stock Restaurant valide.');
-    const unitPrice = Number(stockProduct.prix_vente);
-    if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
-      throw ApiError.badRequest(`Le prix de vente de « ${stockProduct.nom} » doit être configuré dans le stock.`);
-    }
-    try {
-      await stock.recordMovement({
-        conn,
-        productId: Number(stockProduct.id),
-        locationId,
-        type: 'SORTIE',
-        quantite: supplement.quantite,
-        sourceModule: 'RESTAURANT_ORDER_SUPPLEMENT',
-        referenceId: orderId,
-        motif: `Supplément « ${stockProduct.nom} » ajouté à la commande restaurant #${orderId}`,
-        allowNegative: false,
-      });
-    } catch (error) {
-      if (/^Stock insuffisant/i.test(error.message || '')) {
-        throw ApiError.badRequest(`Stock insuffisant pour le supplément « ${stockProduct.nom} » : ${error.message.replace(/^Stock insuffisant\s*:?\s*/i, '')}`);
-      }
-      throw error;
-    }
-    await conn.query(
-      `INSERT INTO restaurant_order_supplements (order_id, stock_product_id, nom, quantite, prix_unitaire)
-       VALUES (?, ?, ?, ?, ?)`,
-      [orderId, stockProduct.id, stockProduct.nom, supplement.quantite, unitPrice]
-    );
-    supplementsTotal += Number(supplement.quantite) * unitPrice;
-  }
-  return supplementsTotal;
 }
 
-async function restoreRestaurantExtraStock(conn, orderId) {
+async function restoreRestaurantOrderStock(conn, orderId) {
   const [movements] = await conn.query(
     `SELECT id, product_id, location_id, quantite
      FROM stock_movements
      WHERE reference_id = ? AND type_mouvement = 'SORTIE'
-       AND source_module IN ('RESTAURANT_ACCOMPANIMENT', 'RESTAURANT_ORDER_SUPPLEMENT')
+       AND source_module IN ('RESTAURANT_RECIPE', 'RESTAURANT_ACCOMPANIMENT', 'RESTAURANT_ORDER_SUPPLEMENT')
      FOR UPDATE`,
     [orderId]
   );
@@ -396,111 +328,7 @@ async function restoreRestaurantExtraStock(conn, orderId) {
   }
 }
 
-async function getProductOrderOptions(productId) {
-  await ensureRestaurantSchema();
-  const [accompaniments] = await pool.query(
-    `SELECT a.stock_product_id, a.nom, a.quantite_par_plat,
-            p.nom AS stock_product_nom, p.unite,
-            COALESCE(s.quantite, 0) AS stock_disponible
-     FROM restaurant_product_accompaniments a
-     LEFT JOIN products p ON p.id = a.stock_product_id
-     LEFT JOIN stocks s ON s.product_id = p.id AND s.location_id = (
-       SELECT id FROM stock_locations WHERE LOWER(TRIM(nom)) LIKE '%restaurant%' ORDER BY (LOWER(TRIM(nom)) = 'restaurant') DESC, (id = 2) DESC, id LIMIT 1
-     )
-     WHERE a.product_id = ? ORDER BY a.sort_order, a.id`,
-    [productId]
-  );
-  return {
-    accompagnements: accompaniments.map((item) => ({
-      stock_product_id: item.stock_product_id === null ? null : Number(item.stock_product_id),
-      nom: item.stock_product_nom || item.nom,
-      quantite_par_plat: Number(item.quantite_par_plat || 1),
-      unite: item.unite || null,
-      stock_disponible: Number(item.stock_disponible || 0),
-      legacy: item.stock_product_id === null,
-    })),
-  };
-}
-
-async function getRestaurantOrderOptions() {
-  await ensureRestaurantSchema();
-  const [accompaniments] = await pool.query(
-    `SELECT a.product_id, a.stock_product_id, a.nom, a.quantite_par_plat,
-            p.nom AS stock_product_nom, p.unite,
-            COALESCE(s.quantite, 0) AS stock_disponible
-     FROM restaurant_product_accompaniments a
-     LEFT JOIN products p ON p.id = a.stock_product_id
-     LEFT JOIN stocks s ON s.product_id = p.id AND s.location_id = (
-       SELECT id FROM stock_locations WHERE LOWER(TRIM(nom)) LIKE '%restaurant%' ORDER BY (LOWER(TRIM(nom)) = 'restaurant') DESC, (id = 2) DESC, id LIMIT 1
-     )
-     ORDER BY a.product_id, a.sort_order, a.id`
-  );
-  const options = new Map();
-  const ensureOptions = (productId) => {
-    if (!options.has(Number(productId))) options.set(Number(productId), { product_id: Number(productId), accompagnements: [] });
-    return options.get(Number(productId));
-  };
-  for (const item of accompaniments) ensureOptions(item.product_id).accompagnements.push({
-    stock_product_id: item.stock_product_id === null ? null : Number(item.stock_product_id),
-    nom: item.stock_product_nom || item.nom,
-    quantite_par_plat: Number(item.quantite_par_plat || 1),
-    unite: item.unite || null,
-    stock_disponible: Number(item.stock_disponible || 0),
-    legacy: item.stock_product_id === null,
-  });
-  return [...options.values()];
-}
-
-async function saveProductOrderOptions(productId, { accompagnements }) {
-  await ensureRestaurantSchema();
-  if (!Array.isArray(accompagnements)) {
-    throw ApiError.badRequest('Les accompagnements doivent être fournis sous forme de liste.');
-  }
-  const normalizedAccompaniments = accompagnements.map((accompaniment) => {
-    const stockProductId = Number(accompaniment?.stock_product_id);
-    const quantity = Number(accompaniment?.quantite_par_plat);
-    if (!Number.isInteger(stockProductId) || stockProductId <= 0
-      || !Number.isFinite(quantity) || quantity <= 0) {
-      throw ApiError.badRequest('Chaque accompagnement doit référencer un article de stock et une quantité positive.');
-    }
-    return { stock_product_id: stockProductId, quantite_par_plat: quantity };
-  });
-  if (normalizedAccompaniments.length > 20) {
-    throw ApiError.badRequest('Un plat ne peut pas contenir plus de 20 accompagnements.');
-  }
-  await withTransaction(async (connection) => {
-    const [products] = await connection.query(
-      "SELECT id FROM products WHERE id = ? AND source_module = 'RESTAURANT' AND type_produit = 'PRODUIT_FINI' FOR UPDATE",
-      [productId]
-    );
-    if (!products.length) throw ApiError.notFound(`Produit restaurant #${productId} introuvable`);
-
-    for (const accompaniment of normalizedAccompaniments) {
-      const [stockProducts] = await connection.query(
-        `SELECT id FROM products
-         WHERE id = ? AND source_module = 'RESTAURANT_EXTRA'
-           AND type_produit = 'CONSOMMABLE' AND actif = 1
-         FOR UPDATE`,
-        [accompaniment.stock_product_id]
-      );
-      if (!stockProducts.length) {
-        throw ApiError.badRequest('Un accompagnement doit référencer un article actif du stock dédié Restaurant.');
-      }
-    }
-    await connection.query('DELETE FROM restaurant_product_accompaniments WHERE product_id = ?', [productId]);
-    for (const [index, accompaniment] of normalizedAccompaniments.entries()) {
-      await connection.query(
-        `INSERT INTO restaurant_product_accompaniments
-           (product_id, stock_product_id, nom, quantite_par_plat, sort_order)
-         SELECT ?, p.id, p.nom, ?, ? FROM products p WHERE p.id = ?`,
-        [productId, accompaniment.quantite_par_plat, index, accompaniment.stock_product_id]
-      );
-    }
-  });
-  return getProductOrderOptions(productId);
-}
-
-async function updateOrderWithItems({ orderId, clientId, tableId, items, supplements = [], notes, locationType, specialPersonName }) {
+async function updateOrderWithItems({ orderId, clientId, tableId, items, notes, locationType, specialPersonName }) {
   await ensureRestaurantSchema();
   await stock.ensureStockSchema();
   return withTransaction(async (conn) => {
@@ -510,7 +338,7 @@ async function updateOrderWithItems({ orderId, clientId, tableId, items, supplem
       "SELECT id FROM stock_locations WHERE LOWER(TRIM(nom)) LIKE '%restaurant%' ORDER BY (LOWER(TRIM(nom)) = 'restaurant') DESC, (id = 2) DESC, id LIMIT 1"
     );
     if (!restaurantLocation) throw ApiError.badRequest("Aucun emplacement de stock Restaurant n'est configuré.");
-    await restoreRestaurantExtraStock(conn, Number(orderId));
+    await restoreRestaurantOrderStock(conn, Number(orderId));
     await conn.query(
       `UPDATE orders
        SET client_id = ?, table_id = ?, notes = ?, location_type = ?, special_person_name = ?
@@ -529,19 +357,17 @@ async function updateOrderWithItems({ orderId, clientId, tableId, items, supplem
     for (const item of items) {
       const quantity = Number(item.quantite);
       await conn.query(
-        `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson)
-         VALUES (?, ?, ?, ?, ?)`,
-        [orderId, item.product_id, quantity, item.prix_unitaire, item.cuisson || null]
+        `INSERT INTO order_items (order_id, product_id, quantite, prix_unitaire, cuisson, offert)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+        [orderId, item.product_id, quantity, item.prix_unitaire, item.cuisson || null, item.offert ? 1 : 0]
       );
       montantTotal += quantity * Number(item.prix_unitaire);
     }
-    const supplementsTotal = await consumeRestaurantExtraStock(conn, {
+    await consumeRestaurantRecipeIngredients(conn, {
       orderId: Number(orderId),
       items,
-      supplements,
       locationId: Number(restaurantLocation.id),
     });
-    montantTotal += supplementsTotal;
     await conn.query('UPDATE orders SET montant_total = ? WHERE id = ?', [montantTotal, orderId]);
 
     const [orders] = await conn.query('SELECT * FROM orders WHERE id = ?', [orderId]);
@@ -813,8 +639,6 @@ module.exports = {
   TablesRestaurant, Orders, OrderItems,
   RestaurantCashiers, RestaurantSessions,
   createOrderWithItems, updateOrderWithItems, orderWithItems, ordersByTable, ensureRestaurantSchema,
-  consumeRestaurantExtraStock,
-  getProductOrderOptions, getRestaurantOrderOptions, saveProductOrderOptions,
-  getRestaurantOrderTotal,
+  consumeRestaurantRecipeIngredients, restoreRestaurantOrderStock, getRestaurantOrderTotal,
   closeAllRestaurantOrders,
 };
